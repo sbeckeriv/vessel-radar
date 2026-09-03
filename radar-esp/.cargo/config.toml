@@ -1,0 +1,26 @@
+[build]
+target = "riscv32imc-esp-espidf"
+
+[target.'cfg(target_os = "espidf")']
+linker = "ldproxy"
+# --partition-table: our ~1.4MB image needs the 3MB app slot from
+# partitions.csv (default table only allows 1MB).
+runner = "espflash flash --monitor --partition-table partitions.csv"
+rustflags = [ "--cfg",  "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+# No default std features: drops the ~80KB in-image backtrace symbolizer
+# (gimli/addr2line). Panics still log their message, just with raw addresses
+# instead of function names — decode those on the host with the ELF, e.g.
+# `espflash monitor` or riscv32-esp-elf-addr2line.
+build-std-features = []
+
+[env]
+MCU = "esp32c3"
+ESP_IDF_VERSION = "v5.5.3"
+ESP_IDF_TOOLS_INSTALL_DIR = "workspace"
+
+# Uncomment this if you have moved the target dir by setting CARGO_TARGET_DIR or similar.
+# Required for now due to embuild limitations.
+#CARGO_WORKSPACE_DIR = { value = "", relative = true }

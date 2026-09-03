@@ -1,0 +1,66 @@
+# Copy this file to cfg.toml (gitignored) and fill in real values.
+# Used by both radar-sim (loaded at runtime) and radar-esp (loaded at build
+# time via toml_cfg, through the symlink at radar-esp/cfg.toml).
+
+# Radar center ("home") point: mid-channel between Smith Island and Point
+# Partridge (Whidbey), so the fixed zoom presets frame the corridor well.
+home_lat = 48.275
+home_lon = -122.805
+
+# Optional: zoom ladder. The button cycles `zoom_levels` evenly spaced
+# ranges up to `max_range_nm` (the widest level's ring-3 label). The
+# defaults below give 2/4/6/8/10nm.
+#max_range_nm = 10
+#zoom_levels = 5
+
+# Optional: AIS subscription radius around home, in nautical miles. When
+# omitted, it defaults to the widest zoom level's outer edge (~13nm) plus
+# a slight buffer — enough to fill every zoom level. Set it larger to get
+# rim-dot warning of traffic approaching from beyond the widest zoom.
+#feed_radius_nm = 25
+
+# Vessel data source: `name` picks it, the rest of the table is that
+# source's own settings.
+#   name = "aisstream" — live AIS via aisstream.io's WebSocket feed;
+#                        api_key is a free key from https://aisstream.io
+#   name = "replay"    — simulator only: play back a captured feed file
+#                        (one JSON message per line; dump_raw output works
+#                        as-is), `interval_ms` per message (default 100).
+#                        The firmware build rejects this source.
+[source]
+name = "aisstream"
+api_key = "your-api-key"
+
+#[source]
+#name = "replay"
+#path = "capture.jsonl"
+#interval_ms = 100
+
+# WiFi networks, tried in order until one connects. At least one is
+# required; add more [[wifi]] blocks for fallbacks (note: these table
+# blocks must come after the top-level keys above).
+# password is the WPA2 passphrase (8-63 chars); set "" for an open network.
+# Entries are validated at parse/build time against the radio's limits.
+[[wifi]]
+ssid = "your-wifi-name"
+password = "your-wifi-password"
+
+#[[wifi]]
+#ssid = "backup-network"
+#password = "backup-password"
+
+# Optional: draw specific vessels (matched by AIS name, case-insensitive)
+# with a specific icon instead of their automatic one. Icon names:
+#   whale    - whale-tail glyph (e.g. for whale-watching boats)
+#   ferry    - double-ended hull
+#   cruise   - long wide hull
+#   tug      - stubby near-square hull
+#   pusher   - barge-with-gap-then-tug (towing/pushing)
+#   cutter   - hull with a slash cut out (Coast Guard stripe)
+#   sar      - X glyph (SAR aircraft)
+#   triangle - the default heading triangle
+# Without an override, the automatic rules are: passenger -> ferry (cruise
+# at 180m+), AIS type 52 -> tug, 31/32 -> pusher, law/rescue -> cutter,
+# SAR aircraft -> sar, everything else -> triangle.
+[icon_overrides]
+whale = ["SPIRIT OF ORCA 2", "BLACKFISH", "BLACKFISH 2"]

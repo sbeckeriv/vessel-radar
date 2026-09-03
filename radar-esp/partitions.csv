@@ -1,0 +1,6 @@
+# ESP32-C3 Super Mini (4MB flash). The firmware image is ~1.4MB — bigger
+# than the default 1MB factory slot — so give the app 3MB and skip OTA.
+# Name,   Type, SubType, Offset,  Size,  Flags
+nvs,      data, nvs,     0x9000,  24K,
+phy_init, data, phy,     0xf000,  4K,
+factory,  app,  factory, 0x10000, 3M,

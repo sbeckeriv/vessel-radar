@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["radar-core", "radar-sim"]
+# radar-esp is intentionally NOT a workspace member: it needs its own pinned
+# toolchain/target (riscv32imc-esp-espidf) and build-std setup that conflicts
+# with a normal host workspace. Build it from radar-esp/ directly.
+exclude = ["radar-esp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"

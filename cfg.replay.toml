@@ -1,0 +1,20 @@
+# Offline demo config: replays capture.jsonl instead of the live feed.
+# Run with:  cargo run -p radar-sim -- cfg.replay.toml
+# No secrets in here — safe to commit. (wifi is unused by the sim but the
+# config shape requires one entry; sim-only configs can't flash anyway.)
+
+home_lat = 48.275
+home_lon = -122.805
+
+[source]
+name = "replay"
+path = "capture.jsonl"
+#interval_ms = 100
+
+[[wifi]]
+ssid = "unused-by-sim"
+password = ""
+
+[icon_overrides]
+whale = ["SPIRIT OF ORCA 2", "BLACKFISH", "BLACKFISH 2"]
+ferry = ["COHO"]

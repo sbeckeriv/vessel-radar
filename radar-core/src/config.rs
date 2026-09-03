@@ -1,0 +1,333 @@
+//! Shared config shape, loaded from the workspace-root `cfg.toml` by both
+//! radar-sim (read from disk at runtime) and radar-esp (embedded into the
+//! firmware with `include_str!` and parsed at boot — no filesystem needed on
+//! the device for settings that "don't change often"). See /cfg.toml.example.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+use crate::geo::{offset_to_latlon, GeoPoint};
+use crate::icon::ShipIcon;
+
+/// aisstream.io's WebSocket endpoint, shared by every client (firmware and
+/// simulator) so an endpoint change is a one-place edit.
+pub const AIS_STREAM_URI: &str = "wss://stream.aisstream.io/v0/stream";
+
+/// How long a downed AIS link waits between reconnect attempts. Long
+/// enough to be polite through a server-side outage, short enough that
+/// the radar comes back promptly once the feed recovers.
+pub const AIS_RECONNECT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// WPA2 passphrase; empty means an open (passwordless) network.
+    pub password: String,
+}
+
+impl WifiNetwork {
+    /// The ESP32 radio's hard field limits (and WPA2's minimum length),
+    /// checked at config-parse time. For the firmware the parse happens in
+    /// radar-esp's build.rs, so a bad entry fails the *build* with this
+    /// message instead of panicking on-device at boot.
+    fn validate(&self) -> Result<(), String> {
+        let id = &self.ssid;
+        if self.ssid.is_empty() {
+            return Err("[[wifi]]: ssid must not be empty".to_string());
+        }
+        if self.ssid.len() > 32 {
+            return Err(format!("[[wifi]] {id:?}: ssid is over 32 bytes"));
+        }
+        if self.password.len() > 64 {
+            return Err(format!("[[wifi]] {id:?}: password is over 64 bytes"));
+        }
+        if !self.password.is_empty() && self.password.len() < 8 {
+            return Err(format!(
+                "[[wifi]] {id:?}: WPA2 passwords are at least 8 characters \
+                 (leave empty for an open network)"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The `[source]` table: `name` picks the vessel-data source, and the rest
+/// of the table is that source's own settings, deserialized into the
+/// matching struct below. The consuming trait
+/// (`crate::source::VesselDataSource`) knows nothing about config — the
+/// platform mains match on this to construct the right source.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "name", rename_all = "lowercase")]
+pub enum SourceConfig {
+    /// Live AIS from aisstream.io's WebSocket feed.
+    AisStream(AisStreamConfig),
+    /// Playback of a captured feed file — host/simulator only; the
+    /// firmware build rejects it (no filesystem on the device).
+    Replay(ReplayConfig),
+}
+
+/// `[source]` settings for `name = "aisstream"`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AisStreamConfig {
+    /// Free key from https://aisstream.io.
+    pub api_key: String,
+}
+
+/// `[source]` settings for `name = "replay"`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReplayConfig {
+    /// Captured feed file, one JSON message per line (`dump_raw` output
+    /// works as-is).
+    pub path: String,
+    /// Playback cadence, milliseconds per message.
+    #[serde(default = "default_replay_interval_ms")]
+    pub interval_ms: u64,
+}
+
+fn default_replay_interval_ms() -> u64 {
+    100
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppConfig {
+    /// `[[wifi]]` networks, tried in file order until one connects; at
+    /// least one is required.
+    pub wifi: Vec<WifiNetwork>,
+    /// `[source]`: where vessel updates come from.
+    pub source: SourceConfig,
+    pub home_lat: f64,
+    pub home_lon: f64,
+    /// Optional radius, in nautical miles, of the (square) AIS subscription
+    /// box centered on home. When omitted it defaults to the widest range
+    /// preset's outer edge plus a slight buffer, so the feed always covers
+    /// everything the display can show — and tracks `home` and the presets
+    /// automatically. Set it larger for earlier rim-dot warning of traffic
+    /// approaching from beyond the widest zoom.
+    #[serde(default)]
+    pub feed_radius_nm: Option<f64>,
+    /// Optional widest zoom level, in nautical miles (its ring-3 label).
+    /// Defaults to 10nm.
+    #[serde(default)]
+    pub max_range_nm: Option<f32>,
+    /// Optional number of evenly spaced zoom levels up to `max_range_nm`.
+    /// Defaults to 5, i.e. 2/4/6/8/10nm with the default max range.
+    #[serde(default)]
+    pub zoom_levels: Option<usize>,
+    /// Optional `[icon_overrides]` table mapping an icon name ("whale",
+    /// "ferry", "cruise", "triangle") to the vessel names that should use
+    /// it, e.g. `whale = ["SPIRIT OF ORCA 2", "BLACKFISH"]`. Matching is
+    /// case-insensitive and ignores AIS name padding.
+    #[serde(default)]
+    pub icon_overrides: HashMap<String, Vec<String>>,
+}
+
+/// AIS ship names are transmitted uppercase and space-padded; fold config
+/// entries and live names to the same form so they compare equal.
+pub fn normalize_ship_name(name: &str) -> String {
+    name.trim().to_ascii_uppercase()
+}
+
+impl AppConfig {
+    pub fn from_toml_str(raw: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(raw).map_err(|e| e.to_string())?;
+        if config.wifi.is_empty() {
+            return Err("config needs at least one [[wifi]] network".to_string());
+        }
+        for network in &config.wifi {
+            network.validate()?;
+        }
+        Ok(config)
+    }
+
+    /// Read and parse a cfg.toml, with the setup hint every consumer
+    /// (simulator, examples, firmware build script) wants in its error.
+    pub fn load_from_path(path: &str) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            format!(
+                "couldn't read {path}: {e}\n\
+                 copy cfg.toml.example (at the workspace root) to cfg.toml and fill it in"
+            )
+        })?;
+        Self::from_toml_str(&raw).map_err(|e| format!("invalid {path}: {e}"))
+    }
+
+    pub fn home(&self) -> GeoPoint {
+        GeoPoint::new(self.home_lat, self.home_lon)
+    }
+
+    /// The zoom ladder for this config: `zoom_levels` evenly spaced steps
+    /// up to `max_range_nm`, with defaults from `crate::range`.
+    pub fn presets(&self) -> Vec<crate::range::RangePreset> {
+        crate::range::presets(
+            self.max_range_nm
+                .unwrap_or(crate::range::DEFAULT_MAX_RANGE_NM),
+            self.zoom_levels
+                .unwrap_or(crate::range::DEFAULT_ZOOM_LEVELS),
+        )
+    }
+
+    /// Half-side of the subscription square, in km: the configured
+    /// `feed_radius_nm`, or the widest zoom level's outer edge plus 20%.
+    pub fn feed_radius_km(&self) -> f64 {
+        const DEFAULT_BUFFER: f64 = 1.2;
+        match self.feed_radius_nm {
+            Some(nm) => nm * f64::from(crate::range::NM_TO_KM),
+            None => {
+                let widest = self.presets().last().expect("presets never empty").outer_km;
+                f64::from(widest) * DEFAULT_BUFFER
+            }
+        }
+    }
+
+    /// aisstream.io's subscribe message wants `[[[lat1, lon1], [lat2, lon2]]]`.
+    /// The corners are derived from home + the feed radius, using the same
+    /// projection that places ships on screen.
+    pub fn bounding_boxes_json(&self) -> serde_json::Value {
+        let r = self.feed_radius_km();
+        let sw = offset_to_latlon(self.home(), -r, -r);
+        let ne = offset_to_latlon(self.home(), r, r);
+        serde_json::json!([[[sw.lat, sw.lon], [ne.lat, ne.lon]]])
+    }
+
+    /// The full aisstream.io subscription message. Requests:
+    /// - Class A (big commercial): PositionReport + ShipStaticData
+    /// - Class B (small craft — whale watchers, pleasure boats):
+    ///   StandardClassBPositionReport + StaticDataReport, plus
+    ///   ExtendedClassBPositionReport which bundles position AND name/type/
+    ///   size in one message (vessels using it color in immediately)
+    /// - StandardSearchAndRescueAircraftReport: SAR aircraft (Coast Guard
+    ///   helicopters/planes) position broadcasts
+    pub fn subscribe_json(&self, api_key: &str) -> serde_json::Value {
+        serde_json::json!({
+            "APIKey": api_key,
+            "BoundingBoxes": self.bounding_boxes_json(),
+            "FilterMessageTypes": [
+                "PositionReport",
+                "ShipStaticData",
+                "StandardClassBPositionReport",
+                "ExtendedClassBPositionReport",
+                "StaticDataReport",
+                "StandardSearchAndRescueAircraftReport",
+            ],
+        })
+    }
+
+    /// Flatten `[icon_overrides]` into a normalized-name -> icon lookup.
+    /// Unknown icon names are skipped (returned alongside, so callers can
+    /// log them) rather than failing the whole config.
+    pub fn icon_lookup(&self) -> (HashMap<String, ShipIcon>, Vec<String>) {
+        let mut lookup = HashMap::new();
+        let mut unknown = Vec::new();
+        for (key, names) in &self.icon_overrides {
+            match ShipIcon::from_key(key) {
+                Some(icon) => {
+                    for name in names {
+                        lookup.insert(normalize_ship_name(name), icon);
+                    }
+                }
+                None => unknown.push(key.clone()),
+            }
+        }
+        (lookup, unknown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE_BLOCK: &str = "[source]\nname = \"aisstream\"\napi_key = \"x\"\n";
+
+    fn config(extra: &str) -> AppConfig {
+        AppConfig::from_toml_str(&format!(
+            "home_lat = 48.275\nhome_lon = -122.805\n{extra}{SOURCE_BLOCK}\
+             [[wifi]]\nssid = \"x\"\npassword = \"xxxxxxxx\"\n"
+        ))
+        .unwrap()
+    }
+
+    fn wifi_config(ssid: &str, password: &str) -> Result<AppConfig, String> {
+        AppConfig::from_toml_str(&format!(
+            "home_lat = 48.275\nhome_lon = -122.805\n{SOURCE_BLOCK}\
+             [[wifi]]\nssid = {ssid:?}\npassword = {password:?}\n"
+        ))
+    }
+
+    #[test]
+    fn config_without_wifi_networks_is_rejected() {
+        let err = AppConfig::from_toml_str(&format!(
+            "wifi = []\nhome_lat = 1.0\nhome_lon = 2.0\n{SOURCE_BLOCK}"
+        ))
+        .unwrap_err();
+        assert!(err.contains("[[wifi]]"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn source_name_selects_the_matching_struct() {
+        assert!(
+            matches!(&config("").source, SourceConfig::AisStream(c) if c.api_key == "x")
+        );
+
+        let cfg = AppConfig::from_toml_str(
+            "home_lat = 1.0\nhome_lon = 2.0\n\
+             [source]\nname = \"replay\"\npath = \"capture.jsonl\"\n\
+             [[wifi]]\nssid = \"x\"\npassword = \"xxxxxxxx\"\n",
+        )
+        .unwrap();
+        match &cfg.source {
+            SourceConfig::Replay(r) => {
+                assert_eq!(r.path, "capture.jsonl");
+                assert_eq!(r.interval_ms, 100, "default cadence");
+            }
+            other => panic!("wrong source: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wifi_credentials_are_validated_against_radio_limits() {
+        // The ESP32 radio's fixed-size fields: 32-byte SSID, 64-byte password.
+        let err = wifi_config(&"s".repeat(33), "xxxxxxxx").unwrap_err();
+        assert!(err.contains("32 bytes"), "unexpected error: {err}");
+        let err = wifi_config("home", &"p".repeat(65)).unwrap_err();
+        assert!(err.contains("64 bytes"), "unexpected error: {err}");
+        // A 1-7 char password can never pass a WPA2 handshake.
+        let err = wifi_config("home", "short").unwrap_err();
+        assert!(err.contains("8 characters"), "unexpected error: {err}");
+        // Boundary and open-network cases are all fine.
+        assert!(wifi_config(&"s".repeat(32), &"p".repeat(64)).is_ok());
+        assert!(wifi_config("home", "").is_ok(), "empty password = open network");
+    }
+
+    #[test]
+    fn default_feed_radius_covers_widest_preset() {
+        let cfg = config("");
+        let widest = cfg.presets().last().unwrap().outer_km;
+        assert!(cfg.feed_radius_km() > f64::from(widest));
+    }
+
+    #[test]
+    fn zoom_ladder_comes_from_config() {
+        let cfg = config("max_range_nm = 12.0\nzoom_levels = 4\n");
+        let labels: Vec<f32> = cfg.presets().iter().map(|p| p.ring3_nm).collect();
+        assert_eq!(labels, [3.0, 6.0, 9.0, 12.0]);
+    }
+
+    #[test]
+    fn explicit_feed_radius_overrides_default() {
+        let cfg = config("feed_radius_nm = 25.0\n");
+        assert!((cfg.feed_radius_km() - 25.0 * 1.852).abs() < 1e-4);
+    }
+
+    #[test]
+    fn bounding_box_is_centered_on_home() {
+        let cfg = config("");
+        let boxes = cfg.bounding_boxes_json();
+        let (sw, ne) = (&boxes[0][0], &boxes[0][1]);
+        let mid_lat = (sw[0].as_f64().unwrap() + ne[0].as_f64().unwrap()) / 2.0;
+        let mid_lon = (sw[1].as_f64().unwrap() + ne[1].as_f64().unwrap()) / 2.0;
+        assert!((mid_lat - cfg.home_lat).abs() < 1e-9);
+        assert!((mid_lon - cfg.home_lon).abs() < 1e-9);
+        assert!(sw[0].as_f64().unwrap() < ne[0].as_f64().unwrap());
+    }
+}

@@ -1,0 +1,40 @@
+# Rust often needs a bit of an extra main task stack size compared to C (the default is 3K)
+# You might have to increase this further if you allocate large stack variables in the main task
+# 16K: 8K overflowed (stack protection fault at app_main) once the release
+# profile went to opt-level "z" + fat LTO — deeper inlined frames on the
+# config-parse/display-init path. RAM is plentiful; flash is what's scarce.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# Increase a bit these stack sizes as they are also a bit too small by default
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=4096
+
+# You might have to increase this further if you spawn your own Rust threads
+# that allocate large stack variables; or better yet - use
+# `std::thread::Builder::new().stack_size(XXX)` for spawning
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
+
+# DHCP hostname, i.e. the name the board shows in the router's client list
+# (default would be "espressif").
+CONFIG_LWIP_LOCAL_HOSTNAME="vessel_radar"
+
+# --- Image size trimming (working toward fitting two OTA slots) ---
+# STA-only device: no need for SoftAP or WPA-Enterprise support.
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+# (CONFIG_LWIP_IPV6=n is NOT possible here: Rust std for espidf is built
+# against lwIP's IPv6 socket symbols and fails to compile without them.)
+# Drop the esp_err_t -> name string table (errors still log numerically).
+CONFIG_ESP_ERR_TO_NAME_LOOKUP=n
+# Common-CA subset of the cert bundle instead of the full ~130-cert list;
+# covers Let's Encrypt/DigiCert/Google Trust etc. If the aisstream TLS
+# handshake ever fails after a cert rotation, revert this first.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+# ROM nano printf for C-side formatting (no 64-bit printf in C logs, fine).
+CONFIG_NEWLIB_NANO_FORMAT=y
+
+# The board has 4MB flash. The app partition itself comes from
+# partitions.csv, applied by espflash at flash time (see .cargo/config.toml
+# runner) because the firmware image (~1.4MB with WiFi + TLS + websocket)
+# exceeds the default 1MB factory slot.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

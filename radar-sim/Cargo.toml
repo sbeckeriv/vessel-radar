@@ -1,0 +1,11 @@
+[package]
+name = "radar-sim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+radar-core = { path = "../radar-core" }
+embedded-graphics = "0.8"
+embedded-graphics-simulator = "0.6"
+tungstenite = { version = "0.24", features = ["native-tls"] }
+serde_json = "1"
