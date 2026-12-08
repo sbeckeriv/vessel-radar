@@ -1,0 +1,92 @@
+//! radar-server: one AIS feed, every display.
+//!
+//! - Holds the single aisstream.io connection (or plays a capture file).
+//! - Renders the Kindle Paperwhite radar and serves it as partial-refresh
+//!   updates over HTTP (`http`), for `kindle/radar.sh` to paint.
+//! - Relays the raw AIS messages over a WebSocket (`relay`) that looks like
+//!   aisstream.io, for the round ESP32 display and anything else.
+
+pub mod frames;
+pub mod http;
+pub mod hub;
+pub mod relay;
+pub mod settings;
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use radar_core::config::SourceConfig;
+use radar_core::render::ClockTime;
+use radar_core::source::{ReplaySource, VesselDataSource};
+use radar_core::{AppConfig, RadarState};
+
+use crate::http::App;
+use crate::hub::Hub;
+
+/// How often the feed is drained into the shared state.
+const INGEST_TICK: Duration = Duration::from_millis(100);
+
+pub struct Running {
+    pub http_addr: SocketAddr,
+    pub relay_addr: SocketAddr,
+    pub hub: Arc<Mutex<Hub>>,
+}
+
+/// Local time of day for the refresh clock (honors `TZ`).
+pub fn local_clock() -> ClockTime {
+    use chrono::Timelike;
+    ClockTime::from_secs_of_day(chrono::Local::now().num_seconds_from_midnight())
+}
+
+fn make_source(config: &AppConfig) -> Result<Box<dyn VesselDataSource + Send>, String> {
+    Ok(match &config.source {
+        SourceConfig::AisStream(c) => Box::new(radar_core::aisstream::AisStreamSource::spawn(
+            c.uri(),
+            config.subscribe_json(&c.api_key).to_string(),
+        )),
+        SourceConfig::Replay(c) => Box::new(ReplaySource::open(
+            &c.path,
+            Duration::from_millis(c.interval_ms),
+        )?),
+    })
+}
+
+/// Start everything on background threads and return the bound addresses.
+pub fn start(config: AppConfig, options: settings::Options) -> Result<Running, String> {
+    let (mut state, unknown_icons) = RadarState::from_config(&config);
+    for key in unknown_icons {
+        eprintln!("config: unknown icon name {key:?} in [icon_overrides]");
+    }
+    if let Some(i) = options.range_index {
+        let _ = state.set_range_index(i);
+    }
+    let hub = Arc::new(Mutex::new(Hub::new(state)));
+
+    let mut source = make_source(&config)?;
+    let ingest_hub = hub.clone();
+    thread::spawn(move || loop {
+        {
+            let mut hub = ingest_hub.lock().unwrap();
+            source.poll(&mut |update, raw| hub.ingest(update, raw));
+            hub.tick(source.status());
+        }
+        thread::sleep(INGEST_TICK);
+    });
+
+    let app = Arc::new(App {
+        hub: hub.clone(),
+        cache: Mutex::default(),
+        epoch: Instant::now(),
+        clock: local_clock,
+    });
+    let http_addr = http::spawn(options.http_addr, app, 4)?;
+    let relay_addr = relay::spawn(options.relay_addr, hub.clone())
+        .map_err(|e| format!("relay {}: {e}", options.relay_addr))?;
+    Ok(Running {
+        http_addr,
+        relay_addr,
+        hub,
+    })
+}

@@ -18,6 +18,97 @@ adsb.fi.
 - **`radar-esp`** — the actual firmware: WiFi, the aisstream.io WebSocket
   client, and the GC9A01 display driver, running on an ESP32-C3.
 
+## Display profiles
+
+The display is chosen at **build time** with a Cargo feature on
+`radar-core`; every layout/color constant lives in
+`radar-core/src/theme.rs`, one block per profile.
+
+| Profile | Build flag | Panel |
+|---|---|---|
+| `round-240` (default) | — | 240×240 round GC9A01 TFT (`radar-esp`) |
+| `kindle-pw3` | `--features kindle` | Kindle Paperwhite 3, 1072×1448 300 ppi 16-level e-ink |
+
+The Kindle profile is a light theme with black contacts (vessel type
+still shows through the icon shape), 2× icons, 9×15 text, and a
+**stepped sweep**: 24 steps of 15°, one every 0.5 s, no trail or
+afterglow. `render::sweep_dirty_rect(prev, next)` gives the rectangle a
+step changes, so an e-ink target can partial-refresh just that slice;
+do a full refresh once per revolution to clear ghosting.
+`gray::eink_gray` converts the `Rgb565` scene to the panel's 16 grays.
+
+The Kindle screen also has:
+
+- **Vessel panel** below the radar (`render::draw_info_panel`): 2×2 cards
+  (icon, name, flag/type/range, speed/heading/status, destination),
+  nearest-first, turning one page per sweep revolution
+  (`RadarState::sweep_revolution`), i.e. at the full refresh.
+- **Refresh clock** top-right (`render::draw_clock`, `render::clock_rect`):
+  HH:MM:SS of the last screen refresh. Include `clock_rect()` in each
+  partial refresh. On e-ink a dead display still shows its last image, so
+  this is how you tell it's live. The caller supplies local time.
+
+Both are no-ops on the round profile.
+
+```sh
+cargo run -p radar-sim                      # round, desktop window
+cargo run -p radar-sim --features kindle    # Kindle layout, desktop window
+cargo run -p radar-core --example preview --features kindle   # PNGs from capture.jsonl
+cargo test -p radar-core && cargo test -p radar-core --features kindle
+```
+
+The default build is unchanged: the round profile renders pixel-identical
+frames to before the profiles were split out. `radar-esp` stays
+round-only. Profiles that don't fit their panel (strip height, rim dots,
+sweep steps) fail to compile.
+
+## Server (Unraid)
+
+`radar-server` holds the one aisstream.io connection and feeds every
+display:
+
+- **Kindle** (container port 8080, host 8090 on Unraid): renders the Kindle
+  profile and serves it as partial-refresh updates. `kindle/` holds the
+  client: `radar.sh` long-polls `/update`, downloads just the changed
+  regions as PNGs and paints them with FBInk: the sweep wedge and clock
+  every 0.5 s (GL16), a flashing full refresh (GC16) once per revolution.
+  Install on a WinterBreak-jailbroken Kindle: copy
+  `kindle/extensions/vessel-radar` to `extensions/vessel-radar` on the
+  Kindle, set `SERVER=` in its `radar.conf`, and copy
+  `kindle/scriptlets/Vessel Radar.sh` to `documents/` (it appears in the
+  library; tap to start, power button to quit). Delete macOS's hidden `._*`
+  files on the Kindle afterwards (`dot_clean /Volumes/Kindle`). Open
+  `http://<server>:8090/` in a browser to see what the Kindle shows.
+- **ESP32 / anything else** (container 8081, host 8091): a WebSocket at `/ais` that streams
+  aisstream.io's exact JSON, starting with the latest message of each
+  type per vessel so names show up at once. Point a display at it with
+  `[source] uri = "ws://<server>:8091/ais"` in cfg.toml (no API key needed
+  on the device).
+
+Settings come from environment variables (see `radar-server/src/settings.rs`;
+`AIS_API_KEY`, `HOME_LAT`, `HOME_LON`, `TZ`, …), optionally on top of a
+`/config/cfg.toml`. Demo without a key: `REPLAY_FILE=/usr/share/vessel-radar/capture.jsonl`.
+
+```sh
+RADAR_CONFIG=cfg.toml cargo run -p radar-server   # local run with your cfg.toml
+cargo test -p radar-server             # incl. end-to-end Kindle + relay tests
+sh kindle/test-client.sh http://localhost:8080   # Kindle script vs a running server
+docker build -t vessel-radar-server .
+```
+
+**Publishing:** `.github/workflows/server.yml` runs the tests, then builds
+the image and pushes `ghcr.io/<owner>/<repo>-server` (`latest` on main,
+version tags on `v*`). For Unraid, copy `unraid/vessel-radar-server.xml`
+to `/boot/config/plugins/dockerMan/templates-user/` and add the container
+from it; it pulls `ghcr.io/sbeckeriv/vessel-radar-server:latest` and maps
+the Kindle port to **8090** and the relay to **8091** on the host (8080 is
+commonly taken on Unraid). Make the GHCR package public (or log Unraid in
+to ghcr.io) so it can pull.
+
+`radar-server` is not a default workspace member (it builds radar-core
+with `kindle`, and Cargo would otherwise apply that to everything); use
+`-p radar-server`.
+
 ## Config
 
 Both `radar-sim` and `radar-esp` read the **same** file, `cfg.toml` at the

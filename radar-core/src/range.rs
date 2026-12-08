@@ -83,6 +83,8 @@ impl RangeCycle {
         self.presets.is_empty()
     }
 
+    // A cycle, not an iterator: it never ends and hands back the new current.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> RangePreset {
         self.index = (self.index + 1) % self.presets.len();
         self.current()

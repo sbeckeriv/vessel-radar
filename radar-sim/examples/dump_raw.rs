@@ -15,7 +15,7 @@ fn main() {
 
     eprintln!("api key: {:?} (len {})", src.api_key, src.api_key.len());
     let (mut socket, response) =
-        tungstenite::connect(radar_core::config::AIS_STREAM_URI).expect("connect");
+        tungstenite::connect(src.uri()).expect("connect");
     eprintln!("handshake response: {:?}", response.status());
 
     let subscribe = config.subscribe_json(&src.api_key);

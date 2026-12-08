@@ -70,8 +70,39 @@ pub enum SourceConfig {
 /// `[source]` settings for `name = "aisstream"`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AisStreamConfig {
-    /// Free key from https://aisstream.io.
+    /// Free key from https://aisstream.io. Not needed (any value works)
+    /// when `uri` points at a radar-server relay, which holds the real key.
+    #[serde(default)]
     pub api_key: String,
+    /// Optional WebSocket endpoint overriding aisstream.io — e.g.
+    /// `ws://unraid.local:8081/ais` to take the feed from a radar-server
+    /// relay instead, so every display shares one aisstream connection.
+    #[serde(default)]
+    pub uri: Option<String>,
+}
+
+impl AisStreamConfig {
+    /// The endpoint to connect to: the configured relay or aisstream.io.
+    pub fn uri(&self) -> &str {
+        self.uri.as_deref().unwrap_or(AIS_STREAM_URI)
+    }
+
+    fn validate_uri(&self) -> Result<(), String> {
+        match &self.uri {
+            Some(uri) if !(uri.starts_with("ws://") || uri.starts_with("wss://")) => {
+                Err(format!("[source] uri {uri:?} must start with ws:// or wss://"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// aisstream.io itself needs a key; a relay doesn't.
+    pub fn validate_key(&self) -> Result<(), String> {
+        if self.uri.is_none() && self.api_key.trim().is_empty() {
+            return Err("[source] aisstream needs api_key (or a relay uri)".to_string());
+        }
+        Ok(())
+    }
 }
 
 /// `[source]` settings for `name = "replay"`.
@@ -92,7 +123,9 @@ fn default_replay_interval_ms() -> u64 {
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppConfig {
     /// `[[wifi]]` networks, tried in file order until one connects; at
-    /// least one is required.
+    /// least one is required for the firmware (host tools don't use it —
+    /// see `from_toml_str_host`).
+    #[serde(default)]
     pub wifi: Vec<WifiNetwork>,
     /// `[source]`: where vessel updates come from.
     pub source: SourceConfig,
@@ -130,12 +163,31 @@ pub fn normalize_ship_name(name: &str) -> String {
 
 impl AppConfig {
     pub fn from_toml_str(raw: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(raw).map_err(|e| e.to_string())?;
+        let config = Self::from_toml_str_host(raw)?;
+        if let SourceConfig::AisStream(c) = &config.source {
+            c.validate_key()?;
+        }
         if config.wifi.is_empty() {
             return Err("config needs at least one [[wifi]] network".to_string());
         }
         for network in &config.wifi {
             network.validate()?;
+        }
+        Ok(config)
+    }
+
+    /// Parse for a host-side program (radar-server) that never joins WiFi
+    /// itself: `[[wifi]]` may be omitted, but any listed network is still
+    /// validated, as is the source's uri. The API key may come from
+    /// elsewhere (an environment variable), so the caller checks it with
+    /// `AisStreamConfig::validate_key` once it's final.
+    pub fn from_toml_str_host(raw: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(raw).map_err(|e| e.to_string())?;
+        for network in &config.wifi {
+            network.validate()?;
+        }
+        if let SourceConfig::AisStream(c) = &config.source {
+            c.validate_uri()?;
         }
         Ok(config)
     }
@@ -261,6 +313,36 @@ mod tests {
         ))
         .unwrap_err();
         assert!(err.contains("[[wifi]]"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn host_config_may_omit_wifi_but_firmware_config_may_not() {
+        let raw = format!("home_lat = 1.0\nhome_lon = 2.0\n{SOURCE_BLOCK}");
+        assert!(AppConfig::from_toml_str_host(&raw).unwrap().wifi.is_empty());
+        assert!(AppConfig::from_toml_str(&raw).is_err());
+    }
+
+    #[test]
+    fn relay_uri_overrides_aisstream_and_replaces_the_key() {
+        // The strict (firmware/sim) parser, which also checks the key.
+        let cfg = |source: &str| {
+            AppConfig::from_toml_str(&format!(
+                "home_lat = 1.0\nhome_lon = 2.0\n[source]\n{source}\
+                 [[wifi]]\nssid = \"x\"\npassword = \"xxxxxxxx\"\n"
+            ))
+        };
+        let direct = cfg("name = \"aisstream\"\napi_key = \"k\"\n").unwrap();
+        let SourceConfig::AisStream(c) = &direct.source else { panic!() };
+        assert_eq!(c.uri(), AIS_STREAM_URI);
+
+        let relay = cfg("name = \"aisstream\"\nuri = \"ws://tower:8081/ais\"\n").unwrap();
+        let SourceConfig::AisStream(c) = &relay.source else { panic!() };
+        assert_eq!(c.uri(), "ws://tower:8081/ais");
+
+        assert!(cfg("name = \"aisstream\"\n").is_err(), "no key and no relay");
+        assert!(cfg("name = \"aisstream\"\nuri = \"http://x\"\n").is_err(), "not a ws uri");
+        // Host parsing leaves the key to the caller (env may supply it).
+        assert!(AppConfig::from_toml_str_host("home_lat = 1.0\nhome_lon = 2.0\n[source]\nname = \"aisstream\"\n").is_ok());
     }
 
     #[test]

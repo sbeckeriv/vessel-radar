@@ -46,8 +46,12 @@ fn main() {
     let source = match &config.source {
         radar_core::config::SourceConfig::AisStream(c) => format!(
             "radar_core::config::SourceConfig::AisStream(\
-             radar_core::config::AisStreamConfig {{ api_key: {:?}.to_string() }})",
-            c.api_key
+             radar_core::config::AisStreamConfig {{ api_key: {:?}.to_string(), uri: {} }})",
+            c.api_key,
+            match &c.uri {
+                Some(uri) => format!("Some({uri:?}.to_string())"),
+                None => "None".to_string(),
+            }
         ),
         radar_core::config::SourceConfig::Replay(_) => panic!(
             "cfg.toml [source] name = \"replay\" is host-only; \

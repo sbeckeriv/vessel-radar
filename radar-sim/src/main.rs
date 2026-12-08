@@ -4,6 +4,9 @@
 //! lets us verify the whole pipeline (source, parsing, projection,
 //! rendering) before any hardware exists.
 //!
+//! Build with `--features kindle` to preview the Kindle Paperwhite layout
+//! instead of the round TFT (see `radar_core::theme`).
+//!
 //! Run with `AIS_DUMP_RAW=1 cargo run -p radar-sim` to print raw incoming
 //! JSON to stderr — useful for checking aisstream.io's exact field names
 //! against what `radar_core::ais` expects.
@@ -47,6 +50,7 @@ fn load_config() -> AppConfig {
 fn make_source(config: &AppConfig) -> Box<dyn VesselDataSource> {
     match &config.source {
         SourceConfig::AisStream(c) => Box::new(aisstream::AisStreamSource::spawn(
+            c.uri(),
             config.subscribe_json(&c.api_key).to_string(),
         )),
         SourceConfig::Replay(c) => Box::new(
@@ -54,6 +58,13 @@ fn make_source(config: &AppConfig) -> Box<dyn VesselDataSource> {
                 .unwrap_or_else(|e| fail(&e)),
         ),
     }
+}
+
+/// Local wall-clock time for the display's refresh stamp.
+fn local_clock() -> radar_core::render::ClockTime {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    radar_core::render::ClockTime::from_secs_of_day(now.num_seconds_from_midnight())
 }
 
 /// Digit keys 1-9 -> zoom preset index 0-8.
@@ -120,20 +131,22 @@ fn main() {
     }
     let mut source = make_source(&config);
 
+    use radar_core::theme;
     let mut display = SimulatorDisplay::<Rgb565>::new(Size::new(
-        radar_core::theme::SIZE as u32,
-        radar_core::theme::SIZE as u32,
+        theme::WIDTH as u32,
+        theme::HEIGHT as u32,
     ));
-    let output_settings = OutputSettingsBuilder::new().scale(2).build();
-    let mut window = Window::new(
-        "Vessel Radar (sim) - space=tap, M=long press, 1-9 range presets",
-        &output_settings,
+    let output_settings = OutputSettingsBuilder::new().scale(theme::SIM_SCALE).build();
+    let title = format!(
+        "Vessel Radar (sim, {}) - space=tap, M=long press, 1-9 range presets",
+        theme::PROFILE_NAME
     );
+    let mut window = Window::new(&title, &output_settings);
 
     let mut ui = UiState::default();
     // Render through the same strip pipeline the firmware uses, so the sim
     // exercises (and pixel-exactly previews) the hardware draw path.
-    let mut strips = radar_core::framebuf::StripRenderer::new(40);
+    let mut strips = radar_core::framebuf::StripRenderer::new(theme::STRIP_HEIGHT);
 
     'running: loop {
         source.poll(&mut |update, raw| {
@@ -152,10 +165,16 @@ fn main() {
         // feed's, not the display's.
         let sweep_deg = state.sweep_deg();
         let link = source.status();
+        // Snapshotted with the sweep for the same reason. Profiles without
+        // an info panel or clock skip those calls internally.
+        let page = state.sweep_revolution();
+        let refreshed = local_clock();
         match ui.mode() {
             Mode::Radar => strips
                 .render(&mut display, |f| {
-                    radar_core::render::draw_frame(f, &state, sweep_deg, link)
+                    radar_core::render::draw_frame(f, &state, sweep_deg, link)?;
+                    radar_core::render::draw_info_panel(f, &state, page)?;
+                    radar_core::render::draw_clock(f, refreshed)
                 })
                 .unwrap(),
             Mode::Detail => strips
@@ -190,7 +209,8 @@ fn main() {
             }
         }
 
-        // Fast enough for the sweep arm to look continuous (~4.5°/frame).
-        thread::sleep(Duration::from_millis(50));
+        // Round: fast enough for the sweep to look continuous. Kindle: one
+        // arm step per frame, the e-ink refresh budget.
+        thread::sleep(Duration::from_millis(theme::SIM_FRAME_MS));
     }
 }

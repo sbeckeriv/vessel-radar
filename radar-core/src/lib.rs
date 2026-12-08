@@ -1,9 +1,12 @@
 pub mod ais;
+#[cfg(feature = "aisstream")]
+pub mod aisstream;
 pub mod config;
 pub mod contact;
 pub mod flag;
 pub mod framebuf;
 pub mod geo;
+pub mod gray;
 pub mod icon;
 pub mod radar_state;
 pub mod range;

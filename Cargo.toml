@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["radar-core", "radar-sim"]
+members = ["radar-core", "radar-sim", "radar-server"]
+# radar-server builds radar-core with the `kindle` feature; Cargo unifies
+# features across everything built together, so leave it out of the
+# default set to keep a plain `cargo build`/`cargo test` on the round
+# profile. Build it with `-p radar-server`.
+default-members = ["radar-core", "radar-sim"]
 # radar-esp is intentionally NOT a workspace member: it needs its own pinned
 # toolchain/target (riscv32imc-esp-espidf) and build-std setup that conflicts
 # with a normal host workspace. Build it from radar-esp/ directly.

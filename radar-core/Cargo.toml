@@ -8,6 +8,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 embedded-graphics = "0.8"
+# Host-side live feed client (radar-sim, radar-server); off for the firmware.
+tungstenite = { version = "0.24", optional = true }
+# Larger bitmap fonts for the 300ppi Kindle panel.
+profont = { version = "0.7", optional = true }
 
 [dev-dependencies]
 embedded-graphics-simulator = "0.6"
+png = "0.17"
+
+[features]
+default = []
+# Build for a Kindle Paperwhite 3 (1072x1448 grayscale e-ink) instead of
+# the 240x240 round TFT. See theme.rs.
+kindle = ["dep:profont"]
+# The aisstream.io WebSocket client (`radar_core::aisstream`).
+aisstream = ["dep:tungstenite"]

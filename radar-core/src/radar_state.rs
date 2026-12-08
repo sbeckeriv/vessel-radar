@@ -76,8 +76,13 @@ impl RadarState {
     /// snapshot this once per frame and pass it to `render::draw_frame` so
     /// strip renderers can't shear the arm mid-frame.
     pub fn sweep_deg(&self) -> f32 {
-        let secs = self.sweep_epoch.elapsed().as_secs_f32();
-        secs % crate::theme::SWEEP_PERIOD_SECS / crate::theme::SWEEP_PERIOD_SECS * 360.0
+        sweep_deg_at(self.sweep_epoch.elapsed().as_secs_f32())
+    }
+
+    /// Completed sweep revolutions since start. The info panel pages on
+    /// this, so its content changes exactly when the arm passes north.
+    pub fn sweep_revolution(&self) -> u64 {
+        (self.sweep_epoch.elapsed().as_secs_f32() / crate::theme::SWEEP_PERIOD_SECS) as u64
     }
 
     /// Build from config: home point plus per-name icon overrides. Returns
@@ -214,8 +219,39 @@ impl RadarState {
     }
 }
 
+/// Sweep angle `secs` after the epoch, degrees clockwise from north. With
+/// `theme::SWEEP_STEPS > 0` (e-ink) the arm snaps to whole steps so each
+/// frame moves it a fixed angle; otherwise it turns continuously.
+pub fn sweep_deg_at(secs: f32) -> f32 {
+    use crate::theme::{SWEEP_PERIOD_SECS, SWEEP_STEPS};
+    let deg = secs % SWEEP_PERIOD_SECS / SWEEP_PERIOD_SECS * 360.0;
+    if SWEEP_STEPS == 0 {
+        return deg;
+    }
+    let step = 360.0 / SWEEP_STEPS as f32;
+    ((deg / step).floor() * step) % 360.0
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sweep_angle_wraps_and_steps_per_profile() {
+        use crate::theme::{SWEEP_PERIOD_SECS, SWEEP_STEPS};
+        let a = super::sweep_deg_at(SWEEP_PERIOD_SECS * 0.25);
+        assert!((a - 90.0).abs() < 0.01, "quarter period = 90°, got {a}");
+        let wrapped = super::sweep_deg_at(SWEEP_PERIOD_SECS * 3.25);
+        assert!((wrapped - 90.0).abs() < 0.01);
+        if SWEEP_STEPS != 0 {
+            let step = 360.0 / SWEEP_STEPS as f32;
+            let period_per_step = SWEEP_PERIOD_SECS / SWEEP_STEPS as f32;
+            // Just before the next step boundary the arm hasn't moved yet.
+            let held = super::sweep_deg_at(period_per_step * 0.99);
+            assert_eq!(held, 0.0);
+            let next = super::sweep_deg_at(period_per_step * 1.01);
+            assert!((next - step).abs() < 0.01);
+        }
+    }
+
     use super::*;
 
     fn update(mmsi: u32, lat: f64, lon: f64) -> ContactUpdate {

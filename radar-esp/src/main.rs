@@ -143,7 +143,7 @@ struct EspAisSource {
 impl EspAisSource {
     /// `subscribe` is the ready-made subscription message — the source
     /// knows nothing about config.
-    fn connect(subscribe: String) -> anyhow::Result<Self> {
+    fn connect(uri: &str, subscribe: String) -> anyhow::Result<Self> {
         let ws_config = EspWebSocketClientConfig {
             crt_bundle_attach: Some(esp_crt_bundle_attach),
             // Our JSON parsing runs inside the websocket task's event
@@ -166,7 +166,7 @@ impl EspAisSource {
         let (tx, rx) = mpsc::sync_channel(64);
         let shared_ws = shared.clone();
         let client = EspWebSocketClient::new(
-            radar_core::config::AIS_STREAM_URI,
+            uri,
             &ws_config,
             Duration::from_secs(10),
             move |event| handle_ws_event(&tx, &shared_ws, event),
@@ -330,11 +330,14 @@ fn main() -> anyhow::Result<()> {
     // build.rs rejects non-aisstream sources at build time, so this match
     // is exhaustive in practice; it stays a match so a future on-device
     // source only needs a new arm.
-    let subscribe = match &config.source {
-        SourceConfig::AisStream(c) => config.subscribe_json(&c.api_key).to_string(),
+    // `uri` is aisstream.io, or a radar-server relay on the LAN (which
+    // ignores the subscription and streams the same JSON).
+    let (uri, subscribe) = match &config.source {
+        SourceConfig::AisStream(c) => (c.uri(), config.subscribe_json(&c.api_key).to_string()),
         SourceConfig::Replay(_) => anyhow::bail!("replay source is host-only"),
     };
-    let mut source = EspAisSource::connect(subscribe)?;
+    log::info!("ais: connecting to {uri}");
+    let mut source = EspAisSource::connect(uri, subscribe)?;
 
     let mut ui = UiState::default();
     let mut press_started: Option<Instant> = None;

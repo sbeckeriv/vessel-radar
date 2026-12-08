@@ -1,0 +1,8 @@
+# Never bake secrets or build output into the image.
+cfg.toml
+target
+radar-esp
+.git
+.github
+.claude
+*.png

@@ -1,12 +1,11 @@
 //! Draws one radar frame into any `embedded-graphics` `DrawTarget<Color =
 //! Rgb565>` — the host simulator and the real GC9A01 both implement that
-//! trait, so this code runs unmodified on either.
+//! trait, so this code runs unmodified on either. Sizes, fonts and colors
+//! come from the build's display profile in `theme`; pixel offsets for text
+//! are written for the round display's 6x10 font and scaled with `text_px`.
 
 use embedded_graphics::{
-    mono_font::{
-        ascii::{FONT_10X20, FONT_6X10},
-        MonoTextStyle,
-    },
+    mono_font::MonoTextStyle,
     pixelcolor::Rgb565,
     prelude::*,
     primitives::{Circle, Line, PrimitiveStyle, Rectangle, Triangle},
@@ -43,7 +42,7 @@ fn draw_rings<D>(target: &mut D) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    let style = PrimitiveStyle::with_stroke(COLOR_GRID, 1);
+    let style = PrimitiveStyle::with_stroke(COLOR_GRID, GRID_STROKE_PX);
     for i in 1..=RING_COUNT {
         let r = GRID_OUTER_RADIUS * i / RING_COUNT;
         Circle::with_center(CENTER, (r * 2) as u32)
@@ -76,12 +75,12 @@ fn draw_label_with_background<D>(
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    let style = MonoTextStyle::new(&FONT_6X10, text_color);
+    let style = MonoTextStyle::new(FONT_SMALL, text_color);
     let drawable = Text::with_alignment(text, position, style, alignment);
     let bounds = drawable.bounding_box();
     Rectangle::new(
-        bounds.top_left - Point::new(2, 1),
-        bounds.size + Size::new(4, 2),
+        bounds.top_left - Point::new(text_px(2), text_px(1)),
+        bounds.size + Size::new(text_px(4) as u32, text_px(2) as u32),
     )
     .into_styled(PrimitiveStyle::with_fill(COLOR_BACKGROUND))
     .draw(target)?;
@@ -107,7 +106,7 @@ where
     draw_label_with_background(
         target,
         &label,
-        Point::new(CENTER_X + ring3_px - 2, CENTER_Y - 4),
+        Point::new(CENTER_X + ring3_px - text_px(2), CENTER_Y - text_px(4)),
         Alignment::Right,
         COLOR_GRID,
     )
@@ -141,14 +140,14 @@ where
     draw_label_with_background(
         target,
         &lat_label,
-        Point::new(CENTER_X, CENTER_Y - GRID_OUTER_RADIUS + 12),
+        Point::new(CENTER_X, CENTER_Y - GRID_OUTER_RADIUS + text_px(12)),
         Alignment::Center,
         COLOR_GRID,
     )?;
     draw_label_with_background(
         target,
         &lon_label,
-        Point::new(CENTER_X + GRID_OUTER_RADIUS - 2, CENTER_Y + 14),
+        Point::new(CENTER_X + GRID_OUTER_RADIUS - text_px(2), CENTER_Y + text_px(14)),
         Alignment::Right,
         COLOR_GRID,
     )
@@ -198,7 +197,7 @@ where
     draw_label_with_background(
         target,
         &label,
-        Point::new(CENTER_X, CENTER_Y + GRID_OUTER_RADIUS - 6),
+        Point::new(CENTER_X, CENTER_Y + GRID_OUTER_RADIUS - text_px(6)),
         Alignment::Center,
         color,
     )
@@ -219,6 +218,7 @@ where
     // sin/cos per ship, not per vertex.
     let (sin, cos) = nose_deg.to_radians().sin_cos();
     let to_screen = |(forward, right): (f32, f32)| {
+        let (forward, right) = (forward * ICON_SCALE, right * ICON_SCALE);
         Point::new(
             screen.x + (forward * sin + right * cos).round() as i32,
             screen.y - (forward * cos - right * sin).round() as i32,
@@ -261,15 +261,12 @@ where
     let tip = deg_to_point(screen, nose_deg, nose_len_px);
     let end = deg_to_point(tip, cog_deg, len);
     Line::new(tip, end)
-        .into_styled(PrimitiveStyle::with_stroke(color, 1))
+        .into_styled(PrimitiveStyle::with_stroke(color, icon_px(1) as u32))
         .draw(target)
 }
 
-const TAG_CHAR_W: i32 = 6;
-const TAG_LINE_H: i32 = 10;
-/// Only neighbors within this horizontal distance push a ship's label to the
-/// opposite side; farther ships' labels can't collide anyway.
-const TAG_NEIGHBOR_MAX_DX_PX: i32 = 100;
+const TAG_CHAR_W: i32 = FONT_SMALL.character_size.width as i32;
+const TAG_LINE_H: i32 = text_px(10);
 
 #[derive(Debug, Clone, Copy)]
 struct TagRect {
@@ -287,14 +284,15 @@ impl TagRect {
 
 fn tag_anchor(screen: Point, gap: i32, right_side: bool, dy: i32) -> (Point, Alignment) {
     if right_side {
-        (Point::new(screen.x + gap, screen.y + 4 + dy), Alignment::Left)
+        (Point::new(screen.x + gap, screen.y + text_px(4) + dy), Alignment::Left)
     } else {
-        (Point::new(screen.x - gap, screen.y + 4 + dy), Alignment::Right)
+        (Point::new(screen.x - gap, screen.y + text_px(4) + dy), Alignment::Right)
     }
 }
 
-/// Pixel box of a tag drawn at `anchor`: FONT_6X10 is baseline-anchored,
-/// with glyphs reaching ~8px above the baseline and ~2px below.
+/// Pixel box of a tag drawn at `anchor`: text is baseline-anchored, with
+/// FONT_6X10 glyphs reaching ~8px above the baseline and ~2px below (scaled
+/// for larger profile fonts).
 fn tag_rect(anchor: Point, alignment: Alignment, width_px: i32) -> TagRect {
     let x0 = match alignment {
         Alignment::Left => anchor.x,
@@ -302,9 +300,9 @@ fn tag_rect(anchor: Point, alignment: Alignment, width_px: i32) -> TagRect {
     };
     TagRect {
         x0,
-        y0: anchor.y - 8,
+        y0: anchor.y - text_px(8),
         x1: x0 + width_px,
-        y1: anchor.y + 2,
+        y1: anchor.y + text_px(2),
     }
 }
 
@@ -364,7 +362,7 @@ fn place_tags(items: &[(Point, usize, i32)]) -> Vec<Option<(Point, Alignment)>> 
             let (anchor, alignment) = tag_anchor(screen, gap, right, dy);
             let rect = tag_rect(anchor, alignment, width);
             let on_screen =
-                rect.x0 >= 0 && rect.x1 <= SIZE && rect.y0 >= 0 && rect.y1 <= SIZE;
+                rect.x0 >= 0 && rect.x1 <= WIDTH && rect.y0 >= 0 && rect.y1 <= HEIGHT;
             let free = on_screen && !claimed.iter().any(|c| c.intersects(&rect));
             free.then_some((anchor, alignment, rect))
         });
@@ -397,7 +395,7 @@ where
     Text::with_alignment(
         name,
         anchor,
-        MonoTextStyle::new(&FONT_6X10, color),
+        MonoTextStyle::new(FONT_SMALL, color),
         alignment,
     )
     .draw(target)?;
@@ -413,7 +411,7 @@ fn draw_rim_dot<D>(
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    let rim_r = (CENTER_X - BEYOND_RING_SCREEN_MARGIN_PX) as f64;
+    let rim_r = RIM_RADIUS_PX as f64;
     let angle = dx_km.atan2(dy_km);
     let x = CENTER_X + (angle.sin() * rim_r).round() as i32;
     let y = CENTER_Y - (angle.cos() * rim_r).round() as i32;
@@ -452,16 +450,50 @@ where
 {
     let steps = SWEEP_TRAIL_DEG as i32;
     for i in (0..=steps).rev() {
-        let fade = 1.0 - i as f32 / steps as f32;
+        // A trail-less arm (e-ink) is just the leading edge at full ink.
+        let fade = if steps == 0 { 1.0 } else { 1.0 - i as f32 / steps as f32 };
         let end = deg_to_point(CENTER, sweep_deg - i as f32, GRID_OUTER_RADIUS);
         Line::new(CENTER, end)
             .into_styled(PrimitiveStyle::with_stroke(
                 scale_color(COLOR_SWEEP, fade * fade),
-                1,
+                SWEEP_STROKE_PX,
             ))
             .draw(target)?;
     }
     Ok(())
+}
+
+/// Screen area that changes when the sweep arm steps from `prev_deg` to
+/// `next_deg` (clockwise): the whole wedge between the two arm positions,
+/// including the trail behind each, padded by the arm stroke and the
+/// largest icon so contacts on the arm's path are inside it too. Clamped to
+/// the screen.
+///
+/// An e-ink target pushes only this rectangle per step instead of the whole
+/// panel, so the arm "repaints" the slice it just crossed — contacts there
+/// update as it passes, the way a real scope paints returns. Anything
+/// outside the slice (a tag spilling past it, motion elsewhere) catches up
+/// on the next pass or the periodic full refresh.
+pub fn sweep_dirty_rect(prev_deg: f32, next_deg: f32) -> Rectangle {
+    let span = (next_deg - prev_deg).rem_euclid(360.0) + SWEEP_TRAIL_DEG;
+    let start = prev_deg - SWEEP_TRAIL_DEG;
+    let (mut x0, mut y0, mut x1, mut y1) = (CENTER_X, CENTER_Y, CENTER_X, CENTER_Y);
+    // 1° samples along the arc: the arc's extremes (where it crosses an
+    // axis) can lie between the two arm endpoints, so endpoints alone
+    // would undercount a wedge spanning north/east/south/west.
+    let samples = span.ceil() as i32;
+    for i in 0..=samples {
+        let deg = start + (i as f32).min(span);
+        let p = deg_to_point(CENTER, deg, GRID_OUTER_RADIUS);
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    let pad = SWEEP_STROKE_PX as i32 + icon_px(13);
+    let (x0, y0) = ((x0 - pad).max(0), (y0 - pad).max(0));
+    let (x1, y1) = ((x1 + pad).min(WIDTH - 1), (y1 + pad).min(HEIGHT - 1));
+    Rectangle::with_corners(Point::new(x0, y0), Point::new(x1, y1))
 }
 
 /// Draws the full frame: grid, then contacts farthest first. Name tags are
@@ -513,7 +545,7 @@ where
         if dist_sq(screen, CENTER) <= (inside_radius as i64) * (inside_radius as i64) {
             visible.push((dist_km, screen, contact, state.icon_for(contact)));
         } else if dist_km > 0.01 {
-            rim.push((dist_km, dx_km, dy_km, crate::vessel_type::color(contact.category())));
+            rim.push((dist_km, dx_km, dy_km, contact_color(contact.category())));
         }
     }
 
@@ -534,14 +566,14 @@ where
             sweep_deg,
             bearing_deg((screen.x - CENTER_X) as f64, (CENTER_Y - screen.y) as f64) as f32,
         );
-        let color = scale_color(crate::vessel_type::color(contact.category()), glow);
+        let color = scale_color(contact_color(contact.category()), glow);
         draw_track_vector(
             target,
             *screen,
             contact.nose_deg(),
             contact.cog_deg,
             contact.sog_knots,
-            icon.extent_px(),
+            icon_px(icon.extent_px()),
             scale_color(COLOR_TRACK_VECTOR, glow),
         )?;
         draw_ship_symbol(target, *screen, contact.nose_deg(), *icon, color)?;
@@ -551,12 +583,12 @@ where
         .rev()
         .map(|(_, screen, contact, icon)| {
             let name_len = contact.name.as_deref().unwrap_or("?").chars().count();
-            (*screen, name_len, icon.extent_px())
+            (*screen, name_len, icon_px(icon.extent_px()))
         })
         .collect();
     for ((_, _, contact, _), placement) in visible.iter().rev().zip(place_tags(&tag_items)) {
         if let Some((anchor, alignment)) = placement {
-            let color = crate::vessel_type::color(contact.category());
+            let color = contact_color(contact.category());
             draw_tag(target, contact, anchor, alignment, color)?;
         }
     }
@@ -575,14 +607,14 @@ where
     Text::with_alignment(
         title,
         Point::new(CENTER_X, CENTER_Y - 8),
-        MonoTextStyle::new(&FONT_10X20, COLOR_STALE_WARNING),
+        MonoTextStyle::new(FONT_LARGE, COLOR_STALE_WARNING),
         Alignment::Center,
     )
     .draw(target)?;
     Text::with_alignment(
         detail,
-        Point::new(CENTER_X, CENTER_Y + 16),
-        MonoTextStyle::new(&FONT_6X10, COLOR_LABEL),
+        Point::new(CENTER_X, CENTER_Y + text_px(16)),
+        MonoTextStyle::new(FONT_SMALL, COLOR_LABEL),
         Alignment::Center,
     )
     .draw(target)?;
@@ -734,15 +766,15 @@ where
         return draw_status_frame(target, "LOST", "tap for next vessel");
     };
     let (dx_km, dy_km, dist_km) = offset_km(state.home, position);
-    let color = crate::vessel_type::color(contact.category());
+    let color = contact_color(contact.category());
 
     target.clear(COLOR_BACKGROUND)?;
 
     if let Some((which, total)) = counter {
         Text::with_alignment(
             &format!("{which}/{total}"),
-            Point::new(CENTER_X, 32),
-            MonoTextStyle::new(&FONT_6X10, COLOR_GRID),
+            Point::new(CENTER_X, text_px(32)),
+            MonoTextStyle::new(FONT_SMALL, COLOR_GRID),
             Alignment::Center,
         )
         .draw(target)?;
@@ -751,19 +783,19 @@ where
     let name = contact.name.clone().unwrap_or_else(|| format!("#{}", contact.mmsi));
     Text::with_alignment(
         &name,
-        Point::new(CENTER_X, 64),
-        MonoTextStyle::new(&FONT_10X20, color),
+        Point::new(CENTER_X, text_px(64)),
+        MonoTextStyle::new(FONT_LARGE, color),
         Alignment::Center,
     )
     .draw(target)?;
 
-    let small = MonoTextStyle::new(&FONT_6X10, COLOR_LABEL);
-    let dim = MonoTextStyle::new(&FONT_6X10, COLOR_GRID);
-    let mut y = 92;
+    let small = MonoTextStyle::new(FONT_SMALL, COLOR_LABEL);
+    let dim = MonoTextStyle::new(FONT_SMALL, COLOR_GRID);
+    let mut y = text_px(92);
     let line = |target: &mut D, y: &mut i32, text: &str, style| -> Result<(), D::Error> {
         Text::with_alignment(text, Point::new(CENTER_X, *y), style, Alignment::Center)
             .draw(target)?;
-        *y += 14;
+        *y += text_px(14);
         Ok(())
     };
 
@@ -772,9 +804,9 @@ where
     // registrations fly the Jolly Roger.
     let (code, spec) = crate::flag::lookup(contact.mmsi);
     if let Some(spec) = spec {
-        let total_w = FLAG_W + 4 + code.len() as i32 * 6;
+        let total_w = FLAG_W + 4 + code.len() as i32 * TAG_CHAR_W;
         let x0 = CENTER_X - total_w / 2;
-        draw_flag(target, Point::new(x0, y - 10), spec)?;
+        draw_flag(target, Point::new(x0, y - text_px(10)), spec)?;
         Text::new(code, Point::new(x0 + FLAG_W + 4, y), small).draw(target)?;
     } else {
         Text::with_alignment(
@@ -785,7 +817,7 @@ where
         )
         .draw(target)?;
     }
-    y += 18;
+    y += text_px(18);
 
     let type_desc = match contact.ship_type {
         Some(t) => format!("{:?} (type {t})", contact.category()),
@@ -839,6 +871,234 @@ where
     Ok(())
 }
 
+/// Wall-clock time of day for the refresh stamp. radar-core has no clock
+/// or time zone of its own; the caller supplies local time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockTime {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl ClockTime {
+    /// From seconds since midnight (wraps past 24h).
+    pub fn from_secs_of_day(secs: u32) -> Self {
+        let secs = secs % 86_400;
+        Self {
+            hour: (secs / 3600) as u8,
+            minute: (secs / 60 % 60) as u8,
+            second: (secs % 60) as u8,
+        }
+    }
+}
+
+impl core::fmt::Display for ClockTime {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+}
+
+/// Screen area of the refresh clock: the top-right corner, sized for
+/// "HH:MM:SS" in the large font. An e-ink target adds this to every
+/// partial refresh so the stamp always reads the last refresh time.
+pub fn clock_rect() -> Rectangle {
+    let w = 8 * FONT_LARGE.character_size.width as i32 + 8;
+    let h = FONT_LARGE.character_size.height as i32 + 8;
+    Rectangle::new(Point::new(WIDTH - w - 6, 4), Size::new(w as u32, h as u32))
+}
+
+/// Draw the refresh stamp in `clock_rect()` (background-filled, so it can
+/// be redrawn on its own). No-op on profiles without `CLOCK_ENABLED`.
+pub fn draw_clock<D>(target: &mut D, time: ClockTime) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    if !CLOCK_ENABLED {
+        return Ok(());
+    }
+    let rect = clock_rect();
+    rect.into_styled(PrimitiveStyle::with_fill(COLOR_BACKGROUND)).draw(target)?;
+    let br = rect.bottom_right().unwrap_or(rect.top_left);
+    Text::with_alignment(
+        &time.to_string(),
+        Point::new(br.x - 4, rect.top_left.y + 4 + FONT_LARGE.baseline as i32),
+        MonoTextStyle::new(FONT_LARGE, COLOR_LABEL),
+        Alignment::Right,
+    )
+    .draw(target)?;
+    Ok(())
+}
+
+/// Which slice of `total` items page `page` shows, wrapping past the last
+/// page. Pages count from 0; the counter shown on screen is 1-based.
+pub fn info_page(total: usize, page: u64) -> (core::ops::Range<usize>, usize, usize) {
+    if total == 0 {
+        return (0..0, 0, 0);
+    }
+    let pages = total.div_ceil(INFO_PER_PAGE);
+    let index = (page % pages as u64) as usize;
+    let start = index * INFO_PER_PAGE;
+    (start..(start + INFO_PER_PAGE).min(total), index, pages)
+}
+
+/// Clip to `max` characters so a long name or destination can't spill into
+/// the neighboring column.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut t: String = text.chars().take(max.saturating_sub(1)).collect();
+        t.push('~');
+        t
+    }
+}
+
+/// Positioned contacts, nearest first (MMSI tie-break for a stable order).
+fn contacts_nearest_first(state: &RadarState) -> Vec<(f64, f64, f64, &Contact)> {
+    let mut list: Vec<_> = state
+        .contacts()
+        .filter_map(|c| {
+            let (dx, dy, dist) = offset_km(state.home, c.plot_position()?);
+            Some((dist, dx, dy, c))
+        })
+        .collect();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.3.mmsi.cmp(&b.3.mmsi)));
+    list
+}
+
+/// One vessel card: icon + name, then flag/type/range, motion, and
+/// destination (or length when there's no destination).
+fn draw_info_card<D>(
+    target: &mut D,
+    state: &RadarState,
+    top_left: Point,
+    width: i32,
+    (dist_km, dx_km, dy_km, contact): (f64, f64, f64, &Contact),
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let ink = contact_color(contact.category());
+    let small = MonoTextStyle::new(FONT_SMALL, COLOR_LABEL);
+    let large = MonoTextStyle::new(FONT_LARGE, ink);
+    let small_chars = (width / TAG_CHAR_W) as usize;
+    // Icon centered in a square sized for the largest icon (extent 13 at
+    // round scale); the name sits beside it.
+    let icon_slot = icon_px(14);
+    let icon_cy = icon_px(11);
+
+    let icon = state.icon_for(contact);
+    draw_ship_symbol(
+        target,
+        top_left + Point::new(icon_slot, icon_cy),
+        contact.nose_deg(),
+        icon,
+        ink,
+    )?;
+    let name = contact.name.clone().unwrap_or_else(|| format!("#{}", contact.mmsi));
+    let name_x = 2 * icon_slot + 6;
+    let large_chars = ((width - name_x) / FONT_LARGE.character_size.width as i32) as usize;
+    Text::new(
+        &clip(&name, large_chars),
+        top_left + Point::new(name_x, icon_cy + FONT_LARGE.baseline as i32 / 2),
+        large,
+    )
+    .draw(target)?;
+
+    let line_h = text_px(14) - 2;
+    let mut y = top_left.y + icon_cy + icon_px(13) + text_px(10);
+    let (code, spec) = crate::flag::lookup(contact.mmsi);
+    let mut x = top_left.x;
+    if let Some(spec) = spec {
+        draw_flag(target, Point::new(x, y - text_px(10)), spec)?;
+        x += FLAG_W + 6;
+    }
+    let kind = match contact.ship_type {
+        Some(_) => format!("{:?}", contact.category()),
+        None => "type ?".to_string(),
+    };
+    let first = format!(
+        "{code} {kind}  {:.1}nm @ {:03.0}",
+        dist_km / crate::range::NM_TO_KM as f64,
+        bearing_deg(dx_km, dy_km)
+    );
+    let first_chars = small_chars - ((x - top_left.x) / TAG_CHAR_W) as usize;
+    Text::new(&clip(&first, first_chars), Point::new(x, y), small).draw(target)?;
+
+    let mut motion = format!("{:.1}kn  hdg {:03.0}", contact.sog_knots, contact.nose_deg());
+    if let Some(status) = contact.nav_status_desc() {
+        motion = format!("{motion}  {status}");
+    }
+    let last = match (&contact.destination, contact.length_m) {
+        (Some(dest), _) => format!("-> {dest}"),
+        (None, Some(len)) => format!("length {len}m"),
+        (None, None) => format!("mmsi {}", contact.mmsi),
+    };
+    for text in [motion, last] {
+        y += line_h;
+        Text::new(&clip(&text, small_chars), Point::new(top_left.x, y), small).draw(target)?;
+    }
+    Ok(())
+}
+
+/// Vessel info panel below the radar (profiles with `INFO_PANEL_ENABLED`):
+/// `INFO_COLUMNS` x `INFO_ROWS` cards of the nearest vessels, paging through
+/// the rest. `page` is normally `RadarState::sweep_revolution()`, snapshotted
+/// once per frame like `sweep_deg`, so the panel turns its page exactly once
+/// per revolution — the moment an e-ink target does its full refresh. A
+/// no-op on profiles without a panel.
+// INFO_ROWS is 1 on the round profile, where this whole function is a no-op.
+#[allow(clippy::modulo_one)]
+pub fn draw_info_panel<D>(target: &mut D, state: &RadarState, page: u64) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    if !INFO_PANEL_ENABLED {
+        return Ok(());
+    }
+    let rule = PrimitiveStyle::with_stroke(COLOR_GRID, GRID_STROKE_PX);
+    let bottom = INFO_PANEL_TOP + INFO_ROWS as i32 * INFO_CARD_H;
+    // Stroke centered on the line: offset so a 2px rule stays below the top.
+    let rule_y = INFO_PANEL_TOP + GRID_STROKE_PX as i32 / 2;
+    Line::new(Point::new(16, rule_y), Point::new(WIDTH - 16, rule_y))
+        .into_styled(rule)
+        .draw(target)?;
+    Line::new(
+        Point::new(WIDTH / 2, INFO_PANEL_TOP + 12),
+        Point::new(WIDTH / 2, bottom - 12),
+    )
+    .into_styled(rule)
+    .draw(target)?;
+
+    let list = contacts_nearest_first(state);
+    let (slice, index, pages) = info_page(list.len(), page);
+    let col_w = WIDTH / INFO_COLUMNS as i32;
+    let pad = 20;
+    // Column-major: the nearest vessels fill the left column first.
+    for (i, entry) in list[slice].iter().enumerate() {
+        let (col, row) = (i / INFO_ROWS, i % INFO_ROWS);
+        let top_left = Point::new(
+            col as i32 * col_w + pad,
+            INFO_PANEL_TOP + row as i32 * INFO_CARD_H + 14,
+        );
+        draw_info_card(target, state, top_left, col_w - 2 * pad, *entry)?;
+    }
+
+    let footer = if pages == 0 {
+        "no vessels".to_string()
+    } else {
+        format!("page {}/{}  -  {} vessels", index + 1, pages, list.len())
+    };
+    Text::with_alignment(
+        &footer,
+        Point::new(CENTER_X, bottom + text_px(10)),
+        MonoTextStyle::new(FONT_SMALL, COLOR_GRID),
+        Alignment::Center,
+    )
+    .draw(target)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,7 +1110,7 @@ mod tests {
     /// mutually disjoint tags, the fifth ship's tag is dropped.
     #[test]
     fn stacked_tags_get_disjoint_slots_and_overflow_drops() {
-        let items = vec![(Point::new(150, 120), 10usize, 4i32); 5];
+        let items = vec![(Point::new(CENTER_X + 30, CENTER_Y), 10usize, 4i32); 5];
         let placements = place_tags(&items);
 
         let rects: Vec<TagRect> = placements
@@ -876,30 +1136,31 @@ mod tests {
     /// other, instead of both pointing at the gap between them.
     #[test]
     fn adjacent_ships_labels_face_away_from_each_other() {
+        let (west_x, east_x) = (CENTER_X - 30, CENTER_X + 30);
         let items = vec![
-            (Point::new(90, 120), 6usize, 4i32),
-            (Point::new(150, 120), 6usize, 4i32),
+            (Point::new(west_x, CENTER_Y), 6usize, 4i32),
+            (Point::new(east_x, CENTER_Y), 6usize, 4i32),
         ];
         let placements = place_tags(&items);
 
         let (west_anchor, west_align) = placements[0].expect("west ship places");
         assert_eq!(west_align, Alignment::Right, "west ship's name goes west");
-        assert!(west_anchor.x < 90);
+        assert!(west_anchor.x < west_x);
 
         let (east_anchor, east_align) = placements[1].expect("east ship places");
         assert_eq!(east_align, Alignment::Left, "east ship's name goes east");
-        assert!(east_anchor.x > 150);
+        assert!(east_anchor.x > east_x);
     }
 
     /// The first (nearest) ship always keeps its preferred spot: left side
     /// of the icon when the ship is right of center.
     #[test]
     fn nearest_tag_gets_preferred_side() {
-        let items = vec![(Point::new(150, 120), 5usize, 4i32)];
+        let items = vec![(Point::new(CENTER_X + 30, CENTER_Y), 5usize, 4i32)];
         let placements = place_tags(&items);
         let (anchor, alignment) = placements[0].expect("lone tag always places");
         assert_eq!(alignment, Alignment::Right);
-        assert!(anchor.x < 150);
+        assert!(anchor.x < CENTER_X + 30);
     }
 
     /// Regression test for an integer-overflow panic: a contact created from
@@ -931,6 +1192,175 @@ mod tests {
         display.set_allow_out_of_bounds_drawing(true);
         display.set_allow_overdraw(true);
         draw_frame(&mut display, &state, 123.0, LinkStatus::Up).unwrap();
+    }
+
+    fn contains(r: &Rectangle, p: Point) -> bool {
+        r.contains(p)
+    }
+
+    #[test]
+    fn sweep_dirty_rect_covers_both_arm_positions() {
+        for (prev, next) in [(0.0f32, 15.0f32), (80.0, 95.0), (350.0, 5.0), (180.0, 181.0)] {
+            let rect = sweep_dirty_rect(prev, next);
+            for deg in [prev, next] {
+                let tip = deg_to_point(CENTER, deg, GRID_OUTER_RADIUS);
+                assert!(contains(&rect, tip), "{prev}->{next}: tip at {deg}° outside {rect:?}");
+            }
+            assert!(contains(&rect, CENTER));
+            let br = rect.bottom_right().unwrap();
+            assert!(rect.top_left.x >= 0 && rect.top_left.y >= 0);
+            assert!(br.x < WIDTH && br.y < HEIGHT, "clamped to screen");
+        }
+    }
+
+    /// Wrapping across north takes the short clockwise way round, and a
+    /// wedge straddling an axis reaches the ring at that axis.
+    #[test]
+    fn sweep_dirty_rect_wraps_and_includes_axis_extremes() {
+        let rect = sweep_dirty_rect(350.0, 10.0);
+        let north = Point::new(CENTER_X, CENTER_Y - GRID_OUTER_RADIUS);
+        assert!(contains(&rect, north));
+        // Short way round: nowhere near the south half of the circle.
+        assert!(rect.bottom_right().unwrap().y < CENTER_Y + GRID_OUTER_RADIUS / 2);
+    }
+
+    /// The point of the stepped e-ink sweep: one step dirties a fraction
+    /// of the panel, not all of it.
+    #[test]
+    fn one_sweep_step_dirties_a_fraction_of_the_screen() {
+        let step = if SWEEP_STEPS != 0 { 360.0 / SWEEP_STEPS as f32 } else { 15.0 };
+        let screen = (WIDTH * HEIGHT) as u32;
+        let worst = (0..360)
+            .map(|d| sweep_dirty_rect(d as f32, d as f32 + step).size)
+            .map(|s| s.width * s.height)
+            .max()
+            .unwrap();
+        if SWEEP_TRAIL_DEG == 0.0 {
+            assert!(worst * 3 < screen, "worst step dirties {worst} of {screen} px");
+        }
+    }
+
+    #[test]
+    fn info_pages_wrap_and_cover_every_vessel() {
+        assert_eq!(info_page(0, 5), (0..0, 0, 0));
+        let n = INFO_PER_PAGE * 2 + 1;
+        let (first, i0, pages) = info_page(n, 0);
+        assert_eq!((first, i0, pages), (0..INFO_PER_PAGE, 0, 3));
+        assert_eq!(info_page(n, 2).0, INFO_PER_PAGE * 2..n, "last page is partial");
+        assert_eq!(info_page(n, 3).0, 0..INFO_PER_PAGE, "wraps to the first page");
+        let shown: usize = (0..3).map(|p| info_page(n, p).0.len()).sum();
+        assert_eq!(shown, n, "every vessel appears once per cycle");
+    }
+
+    #[test]
+    fn clock_formats_and_wraps() {
+        assert_eq!(ClockTime::from_secs_of_day(0).to_string(), "00:00:00");
+        assert_eq!(ClockTime::from_secs_of_day(13 * 3600 + 18 * 60 + 5).to_string(), "13:18:05");
+        assert_eq!(ClockTime::from_secs_of_day(86_399).to_string(), "23:59:59");
+        assert_eq!(ClockTime::from_secs_of_day(86_400).to_string(), "00:00:00");
+    }
+
+    /// The stamp stays inside its rect (so redrawing just the rect fully
+    /// replaces it) and clear of the radar circle and rim dots.
+    #[test]
+    fn clock_stays_in_its_corner() {
+        let mut ext = Extent { min: Point::new(i32::MAX, i32::MAX), max: Point::new(i32::MIN, i32::MIN), drawn: 0 };
+        draw_clock(&mut ext, ClockTime::from_secs_of_day(86_399)).unwrap();
+        if !CLOCK_ENABLED {
+            assert_eq!(ext.drawn, 0);
+            return;
+        }
+        let rect = clock_rect();
+        assert!(rect.contains(ext.min) && rect.contains(ext.max), "{:?}..{:?} outside {rect:?}", ext.min, ext.max);
+        let br = rect.bottom_right().unwrap();
+        assert!(rect.top_left.x >= 0 && br.x < WIDTH && rect.top_left.y >= 0);
+        // Nearest clock corner to the radar center must clear the rim dots.
+        let (cx, cy) = (rect.top_left.x as i64, br.y as i64);
+        let (dx, dy) = (cx - CENTER_X as i64, cy - CENTER_Y as i64);
+        let clear = (RIM_RADIUS_PX + BEYOND_RING_DOT_RADIUS_PX) as i64;
+        assert!(dx * dx + dy * dy > clear * clear, "clock overlaps the radar");
+    }
+
+    #[test]
+    fn clip_marks_truncation() {
+        assert_eq!(clip("COHO", 10), "COHO");
+        assert_eq!(clip("ISLAND CHAMPION", 8), "ISLAND ~");
+        assert_eq!(clip("ISLAND CHAMPION", 8).chars().count(), 8);
+    }
+
+    /// Records the extent of everything drawn.
+    struct Extent {
+        min: Point,
+        max: Point,
+        drawn: usize,
+    }
+
+    impl Dimensions for Extent {
+        fn bounding_box(&self) -> Rectangle {
+            Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32))
+        }
+    }
+
+    impl DrawTarget for Extent {
+        type Color = Rgb565;
+        type Error = core::convert::Infallible;
+        fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(&mut self, it: I) -> Result<(), Self::Error> {
+            for Pixel(p, _) in it {
+                self.min = Point::new(self.min.x.min(p.x), self.min.y.min(p.y));
+                self.max = Point::new(self.max.x.max(p.x), self.max.y.max(p.y));
+                self.drawn += 1;
+            }
+            Ok(())
+        }
+    }
+
+    fn busy_state() -> RadarState {
+        let mut state = RadarState::new(GeoPoint::new(48.43, -123.37));
+        for i in 0..7u32 {
+            state.apply_update(ContactUpdate {
+                mmsi: 366_000_000 + i,
+                name: Some(format!("A VERY LONG VESSEL NAME NUMBER {i}")),
+                lat: Some(48.43 + 0.01 * i as f64),
+                lon: Some(-123.37 - 0.01 * i as f64),
+                ship_type: Some(60 + i as u8),
+                sog_knots: Some(12.5),
+                destination: Some("SOMEWHERE RATHER FAR AWAY INDEED".into()),
+                ..Default::default()
+            });
+        }
+        state
+    }
+
+    /// The panel stays below the radar and on screen, whatever the names.
+    #[test]
+    fn info_panel_stays_inside_its_area() {
+        let state = busy_state();
+        for page in 0..3 {
+            let mut ext = Extent { min: Point::new(i32::MAX, i32::MAX), max: Point::new(i32::MIN, i32::MIN), drawn: 0 };
+            draw_info_panel(&mut ext, &state, page).unwrap();
+            if !INFO_PANEL_ENABLED {
+                assert_eq!(ext.drawn, 0, "no panel on this profile");
+                continue;
+            }
+            assert!(ext.drawn > 0);
+            assert!(ext.min.y >= INFO_PANEL_TOP, "panel drew into the radar at y={}", ext.min.y);
+            assert!(ext.min.x >= 0 && ext.max.x < WIDTH && ext.max.y < HEIGHT, "{:?}..{:?}", ext.min, ext.max);
+        }
+    }
+
+    /// Cards in one column never spill across the divider into the other.
+    #[test]
+    fn info_cards_stay_in_their_column() {
+        if !INFO_PANEL_ENABLED {
+            return;
+        }
+        let state = busy_state();
+        let list = contacts_nearest_first(&state);
+        let col_w = WIDTH / INFO_COLUMNS as i32;
+        let mut ext = Extent { min: Point::new(i32::MAX, i32::MAX), max: Point::new(i32::MIN, i32::MIN), drawn: 0 };
+        draw_info_card(&mut ext, &state, Point::new(20, INFO_PANEL_TOP + 14), col_w - 40, list[0]).unwrap();
+        assert!(ext.max.x < col_w, "card reached x={} past the column edge {col_w}", ext.max.x);
+        assert!(ext.max.y < INFO_PANEL_TOP + 14 + INFO_CARD_H, "card taller than INFO_CARD_H");
     }
 
     #[test]

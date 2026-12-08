@@ -1,0 +1,17 @@
+[package]
+name = "radar-server"
+version.workspace = true
+edition.workspace = true
+description = "Serves the Kindle e-ink radar and relays the AIS feed to other displays"
+
+[dependencies]
+# Always the Kindle profile: this server renders for the Paperwhite.
+radar-core = { path = "../radar-core", features = ["kindle", "aisstream"] }
+embedded-graphics = "0.8"
+# rustls + bundled roots: no OpenSSL or CA store needed in the image.
+tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tiny_http = "0.12"
+png = "0.17"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ctrlc = { version = "3", features = ["termination"] }

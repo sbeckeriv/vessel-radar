@@ -30,6 +30,9 @@ home_lon = -122.805
 [source]
 name = "aisstream"
 api_key = "your-api-key"
+# Or take the feed from radar-server on your LAN (one aisstream connection
+# shared by every display; no key needed here):
+#uri = "ws://YOUR-UNRAID-IP:8091/ais"
 
 #[source]
 #name = "replay"

@@ -17,7 +17,7 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 
-use crate::theme::SIZE;
+use crate::theme::{HEIGHT, WIDTH};
 
 pub struct StripRenderer {
     strip_h: i32,
@@ -26,15 +26,15 @@ pub struct StripRenderer {
 
 impl StripRenderer {
     /// `strip_h` must divide the display height evenly. The buffer holds
-    /// `SIZE * strip_h` pixels at 2 bytes each: 40 rows = 19.2KB.
+    /// `WIDTH * strip_h` pixels at 2 bytes each: 40 rows of 240 = 19.2KB.
     pub fn new(strip_h: i32) -> Self {
         assert!(
-            strip_h > 0 && SIZE % strip_h == 0,
-            "strip height must divide {SIZE}"
+            strip_h > 0 && HEIGHT % strip_h == 0,
+            "strip height must divide {HEIGHT}"
         );
         Self {
             strip_h,
-            buf: vec![Rgb565::BLACK; (SIZE * strip_h) as usize],
+            buf: vec![Rgb565::BLACK; (WIDTH * strip_h) as usize],
         }
     }
 
@@ -48,7 +48,7 @@ impl StripRenderer {
         D: DrawTarget<Color = Rgb565>,
         F: FnMut(&mut Strip<'_>) -> Result<(), Infallible>,
     {
-        for strip_index in 0..(SIZE / self.strip_h) {
+        for strip_index in 0..(HEIGHT / self.strip_h) {
             let y0 = strip_index * self.strip_h;
             let mut strip = Strip {
                 buf: &mut self.buf,
@@ -59,7 +59,7 @@ impl StripRenderer {
             target.fill_contiguous(
                 &Rectangle::new(
                     Point::new(0, y0),
-                    Size::new(SIZE as u32, self.strip_h as u32),
+                    Size::new(WIDTH as u32, self.strip_h as u32),
                 ),
                 self.buf.iter().copied(),
             )?;
@@ -81,7 +81,7 @@ impl Dimensions for Strip<'_> {
     fn bounding_box(&self) -> Rectangle {
         // The full frame, not the strip: scene code lays out against the
         // whole display and must not reflow per strip.
-        Rectangle::new(Point::zero(), Size::new(SIZE as u32, SIZE as u32))
+        Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32))
     }
 }
 
@@ -95,8 +95,8 @@ impl DrawTarget for Strip<'_> {
     {
         for Pixel(p, color) in pixels {
             let y = p.y - self.y0;
-            if p.x >= 0 && p.x < SIZE && y >= 0 && y < self.h {
-                self.buf[(y * SIZE + p.x) as usize] = color;
+            if p.x >= 0 && p.x < WIDTH && y >= 0 && y < self.h {
+                self.buf[(y * WIDTH + p.x) as usize] = color;
             }
         }
         Ok(())
@@ -108,12 +108,12 @@ impl DrawTarget for Strip<'_> {
     fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
         let strip = Rectangle::new(
             Point::new(0, self.y0),
-            Size::new(SIZE as u32, self.h as u32),
+            Size::new(WIDTH as u32, self.h as u32),
         );
         let overlap = area.intersection(&strip);
         if let Some(bottom_right) = overlap.bottom_right() {
             for y in overlap.top_left.y..=bottom_right.y {
-                let row = (y - self.y0) * SIZE;
+                let row = (y - self.y0) * WIDTH;
                 self.buf[(row + overlap.top_left.x) as usize..=(row + bottom_right.x) as usize]
                     .fill(color);
             }
@@ -138,14 +138,14 @@ mod tests {
     impl FullFrame {
         fn new() -> Self {
             Self {
-                buf: vec![Rgb565::BLACK; (SIZE * SIZE) as usize],
+                buf: vec![Rgb565::BLACK; (WIDTH * HEIGHT) as usize],
             }
         }
     }
 
     impl Dimensions for FullFrame {
         fn bounding_box(&self) -> Rectangle {
-            Rectangle::new(Point::zero(), Size::new(SIZE as u32, SIZE as u32))
+            Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32))
         }
     }
 
@@ -158,8 +158,8 @@ mod tests {
             I: IntoIterator<Item = Pixel<Self::Color>>,
         {
             for Pixel(p, color) in pixels {
-                if p.x >= 0 && p.x < SIZE && p.y >= 0 && p.y < SIZE {
-                    self.buf[(p.y * SIZE + p.x) as usize] = color;
+                if p.x >= 0 && p.x < WIDTH && p.y >= 0 && p.y < HEIGHT {
+                    self.buf[(p.y * WIDTH + p.x) as usize] = color;
                 }
             }
             Ok(())
@@ -205,7 +205,7 @@ mod tests {
         crate::render::draw_frame(&mut direct, &state, 200.0, link).unwrap();
 
         let mut via_strips = FullFrame::new();
-        let mut strips = StripRenderer::new(40);
+        let mut strips = StripRenderer::new(crate::theme::STRIP_HEIGHT);
         strips
             .render(&mut via_strips, |f| crate::render::draw_frame(f, &state, 200.0, link))
             .unwrap();
@@ -219,13 +219,36 @@ mod tests {
         assert_eq!(differing, 0, "{differing} pixels differ between direct and strip rendering");
     }
 
+    /// Full screen with the info panel and refresh clock (no-ops on the
+    /// round profile): strips must still match direct rendering.
+    #[test]
+    fn strip_rendering_matches_with_panel_and_clock() {
+        let state = scene();
+        let time = crate::render::ClockTime::from_secs_of_day(47_885);
+        let link = crate::source::LinkStatus::Up;
+        let mut direct = FullFrame::new();
+        crate::render::draw_frame(&mut direct, &state, 90.0, link).unwrap();
+        crate::render::draw_info_panel(&mut direct, &state, 0).unwrap();
+        crate::render::draw_clock(&mut direct, time).unwrap();
+
+        let mut via_strips = FullFrame::new();
+        StripRenderer::new(crate::theme::STRIP_HEIGHT)
+            .render(&mut via_strips, |f| {
+                crate::render::draw_frame(f, &state, 90.0, link)?;
+                crate::render::draw_info_panel(f, &state, 0)?;
+                crate::render::draw_clock(f, time)
+            })
+            .unwrap();
+        assert!(direct.buf == via_strips.buf, "panel/clock differ under strips");
+    }
+
     #[test]
     fn strip_rendering_matches_for_status_frame() {
         let mut direct = FullFrame::new();
         crate::render::draw_status_frame(&mut direct, "WIFI", "connecting...").unwrap();
 
         let mut via_strips = FullFrame::new();
-        let mut strips = StripRenderer::new(30);
+        let mut strips = StripRenderer::new(crate::theme::HEIGHT / 8);
         strips
             .render(&mut via_strips, |f| {
                 crate::render::draw_status_frame(f, "WIFI", "connecting...")
