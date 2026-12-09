@@ -165,7 +165,13 @@ fn format_duration(seconds: u64) -> String {
     }
 }
 
+/// Data age for the feed label. Profiles without `CLOCK_SECONDS` (e-ink)
+/// say "<1m" for the first minute instead of counting seconds, which would
+/// change the label on every refresh.
 fn format_age(seconds: u64) -> String {
+    if !CLOCK_SECONDS && seconds < 60 {
+        return "<1m ago".to_string();
+    }
     format!("{} ago", format_duration(seconds))
 }
 
@@ -517,7 +523,9 @@ where
 {
     target.clear(COLOR_BACKGROUND)?;
     draw_rings(target)?;
-    draw_sweep(target, sweep_deg)?;
+    if SWEEP_ARM {
+        draw_sweep(target, sweep_deg)?;
+    }
     draw_scale(target, state.current_range().ring3_nm)?;
     draw_edge_coords(target, state)?;
     draw_last_update(target, state.seconds_since_update(), link)?;
@@ -556,16 +564,24 @@ where
     rim.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     for (_, dx_km, dy_km, color) in &rim {
-        let glow = sweep_brightness(sweep_deg, bearing_deg(*dx_km, *dy_km) as f32);
+        let glow = if SWEEP_ARM {
+            sweep_brightness(sweep_deg, bearing_deg(*dx_km, *dy_km) as f32)
+        } else {
+            1.0
+        };
         draw_rim_dot(target, *dx_km, *dy_km, scale_color(*color, glow))?;
     }
     for (_, screen, contact, icon) in &visible {
         // Symbol and track vector carry the afterglow; the name tag stays
         // at full brightness so it never becomes unreadable.
-        let glow = sweep_brightness(
-            sweep_deg,
-            bearing_deg((screen.x - CENTER_X) as f64, (CENTER_Y - screen.y) as f64) as f32,
-        );
+        let glow = if SWEEP_ARM {
+            sweep_brightness(
+                sweep_deg,
+                bearing_deg((screen.x - CENTER_X) as f64, (CENTER_Y - screen.y) as f64) as f32,
+            )
+        } else {
+            1.0
+        };
         let color = scale_color(contact_color(contact.category()), glow);
         draw_track_vector(
             target,
@@ -894,15 +910,20 @@ impl ClockTime {
 
 impl core::fmt::Display for ClockTime {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+        write!(f, "{:02}:{:02}", self.hour, self.minute)?;
+        if CLOCK_SECONDS {
+            write!(f, ":{:02}", self.second)?;
+        }
+        Ok(())
     }
 }
 
 /// Screen area of the refresh clock: the top-right corner, sized for
-/// "HH:MM:SS" in the large font. An e-ink target adds this to every
+/// "HH:MM:SS" (or "HH:MM", see `CLOCK_SECONDS`) in the large font. An e-ink target adds this to every
 /// partial refresh so the stamp always reads the last refresh time.
 pub fn clock_rect() -> Rectangle {
-    let w = 8 * FONT_LARGE.character_size.width as i32 + 8;
+    let chars = if CLOCK_SECONDS { 8 } else { 5 };
+    let w = chars * FONT_LARGE.character_size.width as i32 + 8;
     let h = FONT_LARGE.character_size.height as i32 + 8;
     Rectangle::new(Point::new(WIDTH - w - 6, 4), Size::new(w as u32, h as u32))
 }
@@ -1254,10 +1275,53 @@ mod tests {
 
     #[test]
     fn clock_formats_and_wraps() {
-        assert_eq!(ClockTime::from_secs_of_day(0).to_string(), "00:00:00");
-        assert_eq!(ClockTime::from_secs_of_day(13 * 3600 + 18 * 60 + 5).to_string(), "13:18:05");
-        assert_eq!(ClockTime::from_secs_of_day(86_399).to_string(), "23:59:59");
-        assert_eq!(ClockTime::from_secs_of_day(86_400).to_string(), "00:00:00");
+        let fmt = |hms: &str| if CLOCK_SECONDS { hms.to_string() } else { hms[..5].to_string() };
+        assert_eq!(ClockTime::from_secs_of_day(0).to_string(), fmt("00:00:00"));
+        assert_eq!(ClockTime::from_secs_of_day(13 * 3600 + 18 * 60 + 5).to_string(), fmt("13:18:05"));
+        assert_eq!(ClockTime::from_secs_of_day(86_399).to_string(), fmt("23:59:59"));
+        assert_eq!(ClockTime::from_secs_of_day(86_400).to_string(), fmt("00:00:00"));
+    }
+
+    #[test]
+    fn data_age_label() {
+        assert_eq!(format_age(42), if CLOCK_SECONDS { "42s ago" } else { "<1m ago" });
+        assert_eq!(format_age(125), "2m ago");
+        assert_eq!(format_age(7300), "2h ago");
+    }
+
+    /// Profiles without an arm draw the same frame whatever the angle, so
+    /// a still radar costs no e-ink refreshes.
+    #[test]
+    fn armless_profile_ignores_the_sweep_angle() {
+        struct Pixels(Vec<Rgb565>);
+        impl Dimensions for Pixels {
+            fn bounding_box(&self) -> Rectangle {
+                Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32))
+            }
+        }
+        impl DrawTarget for Pixels {
+            type Color = Rgb565;
+            type Error = core::convert::Infallible;
+            fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(&mut self, it: I) -> Result<(), Self::Error> {
+                for Pixel(p, c) in it {
+                    if p.x >= 0 && p.x < WIDTH && p.y >= 0 && p.y < HEIGHT {
+                        self.0[(p.y * WIDTH + p.x) as usize] = c;
+                    }
+                }
+                Ok(())
+            }
+        }
+        let state = busy_state();
+        let draw = |deg: f32| {
+            let mut px = Pixels(vec![Rgb565::BLACK; (WIDTH * HEIGHT) as usize]);
+            draw_frame(&mut px, &state, deg, LinkStatus::Up).unwrap();
+            px.0
+        };
+        if SWEEP_ARM {
+            assert!(draw(0.0) != draw(135.0), "the arm moves");
+        } else {
+            assert!(draw(0.0) == draw(135.0), "nothing depends on the angle");
+        }
     }
 
     /// The stamp stays inside its rect (so redrawing just the rect fully

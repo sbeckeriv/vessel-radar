@@ -22,6 +22,8 @@
   <Config Name="Max range (nm)" Target="MAX_RANGE_NM" Default="" Description="Widest zoom level; default 10" Type="Variable" Display="advanced" Required="false"></Config>
   <Config Name="Zoom levels" Target="ZOOM_LEVELS" Default="" Description="Evenly spaced levels up to max range; default 5" Type="Variable" Display="advanced" Required="false"></Config>
   <Config Name="Kindle zoom level" Target="RANGE_INDEX" Default="" Description="Which level the Kindle shows, 0 = tightest; default middle" Type="Variable" Display="advanced" Required="false"></Config>
+  <Config Name="Night hours" Target="NIGHT_HOURS" Default="" Description="e.g. 22:00-07:00 (uses Time zone): Kindle light dims and updates slow to a full refresh every 30 min" Type="Variable" Display="always" Required="false"></Config>
+  <Config Name="Night light" Target="NIGHT_LIGHT" Default="" Description="Kindle front light during night hours, 0-24; default 0 (off)" Type="Variable" Display="advanced" Required="false"></Config>
   <Config Name="Demo mode file" Target="REPLAY_FILE" Default="" Description="Set to /usr/share/vessel-radar/capture.jsonl to run on recorded data, no API key needed" Type="Variable" Display="advanced" Required="false"></Config>
   <Config Name="Config folder" Target="/config" Default="/mnt/user/appdata/vessel-radar" Mode="rw" Description="Optional cfg.toml (icon overrides etc.); variables above override it" Type="Path" Display="advanced" Required="false">/mnt/user/appdata/vessel-radar</Config>
 </Container>

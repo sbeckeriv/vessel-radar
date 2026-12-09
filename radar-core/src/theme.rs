@@ -114,9 +114,12 @@ mod profile {
     pub const SWEEP_MIN_BRIGHTNESS: f32 = 0.35;
     pub const SWEEP_STROKE_PX: u32 = 1;
     pub const COLOR_SWEEP: Rgb565 = Rgb565::new(6, 50, 8);
+    /// Draw the rotating arm (and its afterglow on the contacts).
+    pub const SWEEP_ARM: bool = true;
 
     /// The round panel has no corners to put a clock in.
     pub const CLOCK_ENABLED: bool = false;
+    pub const CLOCK_SECONDS: bool = true;
 
     /// No room for a vessel info panel on the round display.
     pub const INFO_PANEL_ENABLED: bool = false;
@@ -182,24 +185,28 @@ mod profile {
     /// would vanish on white), so contacts are drawn in solid black.
     pub const CONTACT_COLOR_OVERRIDE: Option<Rgb565> = Some(Rgb565::new(0, 0, 0));
 
-    /// Stepped sweep sized for e-ink partial refreshes: 24 steps of 15°,
-    /// one step every 0.5s. No trail and no afterglow fade — fades are
-    /// exactly what leave ghosting behind on e-ink.
+    /// No sweep arm on e-ink (`SWEEP_ARM`): repainting a wedge every half
+    /// second wears the panel for no information. The stepped values below
+    /// only matter to the desktop simulator's timing.
     pub const SWEEP_PERIOD_SECS: f32 = 12.0;
     pub const SWEEP_STEPS: u32 = 24;
     pub const SWEEP_TRAIL_DEG: f32 = 0.0;
     pub const SWEEP_MIN_BRIGHTNESS: f32 = 1.0;
     pub const SWEEP_STROKE_PX: u32 = 3;
     pub const COLOR_SWEEP: Rgb565 = Rgb565::new(0, 0, 0);
+    pub const SWEEP_ARM: bool = false;
 
-    /// "Last refreshed" HH:MM:SS in the top-right corner, outside the
+    /// "Last refreshed" HH:MM in the top-right corner, outside the
     /// circle. On e-ink a frozen image looks just like a live one, so the
-    /// timestamp is how you tell the display is still running.
+    /// timestamp is how you tell the display is still running. No seconds:
+    /// they'd change on every update and be the most-worn pixels on the
+    /// panel.
     pub const CLOCK_ENABLED: bool = true;
+    /// Also: the feed's "Ns ago" label counts in minutes ("<1m ago").
+    pub const CLOCK_SECONDS: bool = false;
 
     /// Vessel info panel in the strip below the radar: 2 columns x 2 rows
-    /// of cards, paged once per sweep revolution (the same moment the
-    /// panel gets its ghost-clearing full refresh).
+    /// of cards; the server decides how often it turns the page.
     pub const INFO_PANEL_ENABLED: bool = true;
     pub const INFO_PANEL_TOP: i32 = 1080;
     pub const INFO_COLUMNS: usize = 2;

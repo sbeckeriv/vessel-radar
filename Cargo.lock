@@ -927,8 +927,10 @@ dependencies = [
  "png 0.17.16",
  "radar-core",
  "rustls",
+ "serde",
  "serde_json",
  "tiny_http",
+ "toml",
  "tungstenite",
 ]
 

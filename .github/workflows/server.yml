@@ -31,10 +31,15 @@ jobs:
       - name: Kindle client against a live server
         run: |
           cargo build --locked -p radar-server
-          HOME_LAT=48.275 HOME_LON=-122.805 REPLAY_FILE=$PWD/capture.jsonl \
-            RADAR_CONFIG=/nonexistent ./target/debug/radar-server &
+          export HOME_LAT=48.275 HOME_LON=-122.805 REPLAY_FILE=$PWD/capture.jsonl \
+            RADAR_CONFIG=/nonexistent UPDATE_SECS=0.5 FULL_REFRESH_MIN=0.025
+          ./target/debug/radar-server &
+          # Night all day (every minute but 23:59), full refresh every 1.5s.
+          HTTP_PORT=8082 RELAY_PORT=8083 NIGHT_HOURS=00:00-23:59 NIGHT_LIGHT=2 \
+            NIGHT_REFRESH_MIN=0.025 ./target/debug/radar-server &
           sleep 2
           sh kindle/test-client.sh http://127.0.0.1:8080
+          sh kindle/test-client.sh http://127.0.0.1:8082 2
 
   image:
     needs: test

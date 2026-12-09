@@ -52,6 +52,17 @@ password = "your-wifi-password"
 #ssid = "backup-network"
 #password = "backup-password"
 
+# Optional (radar-server only): how the Kindle refreshes, chosen to be easy
+# on the e-ink panel. Defaults shown; every key is optional. Like
+# [[wifi]], this table must come after the top-level keys.
+#[display]
+#update_secs = 10          # check for changes; only changed areas repaint
+#full_refresh_min = 10     # flashing full refresh, clears ghosting
+#page_secs = 20            # vessel panel page turn
+#night = "22:00-07:00"     # server's local time (TZ); unset = no night mode
+#night_light = 0           # Kindle front light (0-24) during night hours
+#night_refresh_min = 30    # at night: only a full refresh this often
+
 # Optional: draw specific vessels (matched by AIS name, case-insensitive)
 # with a specific icon instead of their automatic one. Icon names:
 #   whale    - whale-tail glyph (e.g. for whale-watching boats)

@@ -1,11 +1,10 @@
-//! Kindle frames: the sweep's step clock, which screen regions each update
-//! needs (`plan_update`), rendering a frame to 16-level gray, and cropping
-//! regions out as PNGs for the Kindle to paint.
+//! Kindle frames: rendering a frame to 16-level gray, working out which
+//! regions changed between two frames (`dirty_rects`), and cropping regions
+//! out as PNGs for the Kindle to paint. When to repaint is `schedule`'s job.
 
 use core::convert::Infallible;
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use embedded_graphics::{
     pixelcolor::{raw::RawU16, Rgb565},
@@ -13,54 +12,15 @@ use embedded_graphics::{
     primitives::Rectangle,
 };
 use radar_core::render::{self, ClockTime};
-use radar_core::theme::{HEIGHT, SWEEP_PERIOD_SECS, SWEEP_STEPS, WIDTH};
+use radar_core::theme::{HEIGHT, WIDTH};
 
 use crate::hub::Hub;
 
-const _: () = assert!(
-    SWEEP_STEPS != 0,
-    "the server needs the stepped (kindle) sweep"
-);
-
-/// Time per sweep step (0.5s on the Kindle profile).
-pub fn step_duration() -> Duration {
-    Duration::from_secs_f32(SWEEP_PERIOD_SECS / SWEEP_STEPS as f32)
-}
-
-/// Arm angle at a step.
-pub fn step_deg(step: u64) -> f32 {
-    (step % SWEEP_STEPS as u64) as f32 * 360.0 / SWEEP_STEPS as f32
-}
-
-/// Revolution a step belongs to; also the info-panel page.
-pub fn step_revolution(step: u64) -> u64 {
-    step / SWEEP_STEPS as u64
-}
-
-/// What the Kindle must repaint to go from the frame it shows (`have`) to
-/// frame `now`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Plan {
-    /// Already current.
-    None,
-    /// Whole screen with a flashing refresh: first contact, a stale or
-    /// unknown frame, or a new revolution (clears ghosting, turns the info
-    /// panel's page).
-    Full,
-    /// Just these regions: the wedge the arm crossed, and the clock.
-    Partial(Vec<Rectangle>),
-}
-
-pub fn plan_update(have: Option<u64>, now: u64) -> Plan {
-    match have {
-        Some(h) if h == now => Plan::None,
-        Some(h) if h < now && step_revolution(h) == step_revolution(now) => Plan::Partial(vec![
-            render::sweep_dirty_rect(step_deg(h), step_deg(now)),
-            render::clock_rect(),
-        ]),
-        _ => Plan::Full,
-    }
-}
+/// Changes are found per tile of this many pixels square, then merged.
+const TILE: usize = 32;
+/// More separate regions than this and one bounding box is cheaper to
+/// paint than fetching each.
+const MAX_REGIONS: usize = 8;
 
 pub fn full_screen() -> Rectangle {
     Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32))
@@ -118,11 +78,12 @@ fn gray_lut() -> &'static [u8] {
     })
 }
 
-/// Draw frame `seq` exactly as the Kindle will show it.
-pub fn render(hub: &Hub, seq: u64, clock: ClockTime) -> GrayFrame {
+/// Draw frame `seq` exactly as the Kindle will show it. The Kindle
+/// profile has no sweep arm, so the angle passed is irrelevant.
+pub fn render(hub: &Hub, seq: u64, page: u64, clock: ClockTime) -> GrayFrame {
     let mut canvas = Canvas(vec![Rgb565::BLACK; (WIDTH * HEIGHT) as usize]);
-    render::draw_frame(&mut canvas, &hub.state, step_deg(seq), hub.link).unwrap();
-    render::draw_info_panel(&mut canvas, &hub.state, step_revolution(seq)).unwrap();
+    render::draw_frame(&mut canvas, &hub.state, 0.0, hub.link).unwrap();
+    render::draw_info_panel(&mut canvas, &hub.state, page).unwrap();
     render::draw_clock(&mut canvas, clock).unwrap();
     let lut = gray_lut();
     GrayFrame {
@@ -133,6 +94,63 @@ pub fn render(hub: &Hub, seq: u64, clock: ClockTime) -> GrayFrame {
             .map(|c| lut[c.into_storage() as usize])
             .collect(),
     }
+}
+
+/// The screen regions where `b` differs from `a`: changed tiles, merged
+/// into runs along each row and then down matching runs, at most
+/// `MAX_REGIONS` of them. Empty when the frames are identical.
+pub fn dirty_rects(a: &GrayFrame, b: &GrayFrame) -> Vec<Rectangle> {
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let mut dirty = vec![false; tw * th];
+    for y in 0..h {
+        let row = y * w;
+        for tx in 0..tw {
+            let (x0, x1) = (row + tx * TILE, row + ((tx + 1) * TILE).min(w));
+            if a.pixels[x0..x1] != b.pixels[x0..x1] {
+                dirty[(y / TILE) * tw + tx] = true;
+            }
+        }
+    }
+    // (first tile x, last tile x + 1, first tile y, last tile y + 1)
+    let mut runs: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for ty in 0..th {
+        let mut tx = 0;
+        while tx < tw {
+            if !dirty[ty * tw + tx] {
+                tx += 1;
+                continue;
+            }
+            let start = tx;
+            while tx < tw && dirty[ty * tw + tx] {
+                tx += 1;
+            }
+            match runs
+                .iter_mut()
+                .find(|r| r.0 == start && r.1 == tx && r.3 == ty)
+            {
+                Some(r) => r.3 = ty + 1,
+                None => runs.push((start, tx, ty, ty + 1)),
+            }
+        }
+    }
+    if runs.len() > MAX_REGIONS {
+        let x0 = runs.iter().map(|r| r.0).min().unwrap();
+        let x1 = runs.iter().map(|r| r.1).max().unwrap();
+        let y0 = runs.iter().map(|r| r.2).min().unwrap();
+        let y1 = runs.iter().map(|r| r.3).max().unwrap();
+        runs = vec![(x0, x1, y0, y1)];
+    }
+    runs.into_iter()
+        .map(|(x0, x1, y0, y1)| {
+            let (px0, py0) = (x0 * TILE, y0 * TILE);
+            let (px1, py1) = ((x1 * TILE).min(w), (y1 * TILE).min(h));
+            Rectangle::new(
+                Point::new(px0 as i32, py0 as i32),
+                Size::new((px1 - px0) as u32, (py1 - py0) as u32),
+            )
+        })
+        .collect()
 }
 
 /// Whether `rect` is a non-empty region fully on screen.
@@ -186,58 +204,84 @@ impl FrameCache {
 mod tests {
     use super::*;
 
-    #[test]
-    fn same_frame_needs_nothing() {
-        assert_eq!(plan_update(Some(30), 30), Plan::None);
+    fn blank() -> GrayFrame {
+        GrayFrame {
+            seq: 0,
+            pixels: vec![0xFF; (WIDTH * HEIGHT) as usize],
+        }
+    }
+
+    fn ink(f: &mut GrayFrame, x: i32, y: i32) {
+        f.pixels[(y * WIDTH + x) as usize] = 0;
     }
 
     #[test]
-    fn unknown_future_or_new_revolution_is_a_full_refresh() {
-        let s = SWEEP_STEPS as u64;
-        assert_eq!(plan_update(None, 5), Plan::Full);
+    fn identical_frames_have_nothing_to_repaint() {
+        assert!(dirty_rects(&blank(), &blank()).is_empty());
+    }
+
+    #[test]
+    fn a_change_repaints_just_its_tile() {
+        let mut b = blank();
+        ink(&mut b, 100, 70);
         assert_eq!(
-            plan_update(Some(9), 5),
-            Plan::Full,
-            "client ahead of server (restart)"
-        );
-        assert_eq!(plan_update(Some(s - 1), s), Plan::Full, "arm passed north");
-        assert_eq!(
-            plan_update(Some(2), s + 2),
-            Plan::Full,
-            "a whole revolution behind"
+            dirty_rects(&blank(), &b),
+            vec![Rectangle::new(Point::new(96, 64), Size::new(32, 32))]
         );
     }
 
     #[test]
-    fn steps_within_a_revolution_repaint_the_wedge_and_clock() {
-        let Plan::Partial(rects) = plan_update(Some(3), 4) else {
-            panic!("expected partial")
-        };
-        assert_eq!(
-            rects,
-            vec![
-                render::sweep_dirty_rect(step_deg(3), step_deg(4)),
-                render::clock_rect()
-            ]
-        );
-        // A missed step widens the wedge to cover both arm positions.
-        let Plan::Partial(skipped) = plan_update(Some(3), 6) else {
-            panic!()
-        };
-        let area = |r: &Rectangle| r.size.width * r.size.height;
-        assert!(area(&skipped[0]) >= area(&rects[0]));
-        for r in &skipped {
-            assert!(on_screen(r), "{r:?} off screen");
+    fn neighbouring_changes_merge_and_edges_clamp() {
+        let mut b = blank();
+        // A 3x2-tile block at the bottom-right corner (partial tiles).
+        for (x, y) in [
+            (WIDTH - 1, HEIGHT - 1),
+            (WIDTH - 70, HEIGHT - 1),
+            (WIDTH - 1, HEIGHT - 40),
+        ] {
+            ink(&mut b, x, y);
+        }
+        ink(&mut b, WIDTH - 40, HEIGHT - 40);
+        ink(&mut b, WIDTH - 40, HEIGHT - 1);
+        ink(&mut b, WIDTH - 70, HEIGHT - 40);
+        let rects = dirty_rects(&blank(), &b);
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        let r = rects[0];
+        assert!(on_screen(&r));
+        assert_eq!(r.bottom_right().unwrap(), Point::new(WIDTH - 1, HEIGHT - 1));
+        for (x, y) in [(WIDTH - 1, HEIGHT - 1), (WIDTH - 70, HEIGHT - 40)] {
+            assert!(r.contains(Point::new(x, y)));
         }
     }
 
     #[test]
-    fn step_clock_matches_the_theme() {
-        assert_eq!(step_deg(0), 0.0);
-        assert_eq!(step_deg(SWEEP_STEPS as u64 + 1), 360.0 / SWEEP_STEPS as f32);
-        assert_eq!(step_revolution(SWEEP_STEPS as u64 * 3 + 1), 3);
-        let period = step_duration().as_secs_f32() * SWEEP_STEPS as f32;
-        assert!((period - SWEEP_PERIOD_SECS).abs() < 1e-3);
+    fn scattered_changes_collapse_to_one_box() {
+        let mut b = blank();
+        for i in 0..20 {
+            ink(&mut b, 10 + i * 50, 10 + i * 70);
+        }
+        let rects = dirty_rects(&blank(), &b);
+        assert_eq!(rects.len(), 1);
+        for i in 0..20 {
+            assert!(rects[0].contains(Point::new(10 + i * 50, 10 + i * 70)));
+        }
+    }
+
+    #[test]
+    fn every_change_is_covered() {
+        let mut b = blank();
+        let points = [(5, 5), (600, 5), (5, 900), (1000, 1400)];
+        for (x, y) in points {
+            ink(&mut b, x, y);
+        }
+        let rects = dirty_rects(&blank(), &b);
+        assert!(rects.len() <= MAX_REGIONS);
+        for (x, y) in points {
+            assert!(
+                rects.iter().any(|r| r.contains(Point::new(x, y))),
+                "({x},{y}) missed"
+            );
+        }
     }
 
     #[test]

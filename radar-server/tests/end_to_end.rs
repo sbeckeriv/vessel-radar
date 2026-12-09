@@ -25,6 +25,12 @@ fn start() -> radar_server::Running {
             http_addr: local,
             relay_addr: local,
             range_index: None,
+            // Fast ticks so the test doesn't wait on the real 10s schedule.
+            schedule: radar_server::schedule::Schedule {
+                update: Duration::from_millis(300),
+                full_refresh: Duration::from_secs(60),
+                ..Default::default()
+            },
         },
     )
     .unwrap();
@@ -105,18 +111,18 @@ fn kindle_loop_full_then_partial_updates_with_matching_crops() {
     assert_eq!(status, 200);
     assert_eq!(png_size(&body), (W, H));
 
-    // Already current: the server holds the request until the next step,
-    // then answers with that step (partial unless it crossed north).
+    // Already current: the server holds the request until something on
+    // screen changes (partial), or answers "none" within the long poll.
     let started = Instant::now();
     let next = update(addr, Some(first.seq));
-    assert_eq!(next.seq, first.seq + 1);
     assert!(
-        started.elapsed() < Duration::from_millis(900),
-        "long poll should end within one step"
+        started.elapsed() < radar_server::http::LONG_POLL + Duration::from_millis(500),
+        "long poll must end before the Kindle's 5s timeout"
     );
     match next.kind.as_str() {
         "partial" => {
-            assert_eq!(next.rects.len(), 2, "sweep wedge + clock");
+            assert!(next.seq > first.seq);
+            assert!(!next.rects.is_empty(), "partial names its regions");
             for [x, y, w, h] in &next.rects {
                 assert!(x + w <= W && y + h <= H);
                 let (status, body) = get(addr, &format!("/crop/{}/{x}/{y}/{w}/{h}.png", next.seq));
@@ -124,8 +130,11 @@ fn kindle_loop_full_then_partial_updates_with_matching_crops() {
                 assert_eq!(png_size(&body), (*w, *h));
             }
         }
-        "full" => {} // the step happened to start a new revolution
-        other => panic!("unexpected {other}"),
+        "none" => {
+            assert!(next.seq >= first.seq);
+            assert!(next.rects.is_empty());
+        }
+        other => panic!("unexpected {other} right after a full refresh"),
     }
 }
 

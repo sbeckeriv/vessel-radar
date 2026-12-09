@@ -30,23 +30,22 @@ The display is chosen at **build time** with a Cargo feature on
 | `kindle-pw3` | `--features kindle` | Kindle Paperwhite 3, 1072×1448 300 ppi 16-level e-ink |
 
 The Kindle profile is a light theme with black contacts (vessel type
-still shows through the icon shape), 2× icons, 9×15 text, and a
-**stepped sweep**: 24 steps of 15°, one every 0.5 s, no trail or
-afterglow. `render::sweep_dirty_rect(prev, next)` gives the rectangle a
-step changes, so an e-ink target can partial-refresh just that slice;
-do a full refresh once per revolution to clear ghosting.
+still shows through the icon shape), 2× icons, 9×15 text, and **no sweep
+arm** (`SWEEP_ARM = false`): repainting a wedge every half second wore
+the panel for no information, so the picture only changes when the data
+does. (The round profile keeps its rotating arm.)
 `gray::eink_gray` converts the `Rgb565` scene to the panel's 16 grays.
 
 The Kindle screen also has:
 
 - **Vessel panel** below the radar (`render::draw_info_panel`): 2×2 cards
   (icon, name, flag/type/range, speed/heading/status, destination),
-  nearest-first, turning one page per sweep revolution
-  (`RadarState::sweep_revolution`), i.e. at the full refresh.
+  nearest-first; the caller picks the page (the server turns it every
+  `page_secs`).
 - **Refresh clock** top-right (`render::draw_clock`, `render::clock_rect`):
-  HH:MM:SS of the last screen refresh. Include `clock_rect()` in each
-  partial refresh. On e-ink a dead display still shows its last image, so
-  this is how you tell it's live. The caller supplies local time.
+  HH:MM of the last screen refresh (no seconds on e-ink: they would be the
+  most-worn pixels). On e-ink a dead display still shows its last image,
+  so this is how you tell it's live. The caller supplies local time.
 
 Both are no-ops on the round profile.
 
@@ -70,8 +69,15 @@ display:
 - **Kindle** (container port 8080, host 8090 on Unraid): renders the Kindle
   profile and serves it as partial-refresh updates. `kindle/` holds the
   client: `radar.sh` long-polls `/update`, downloads just the changed
-  regions as PNGs and paints them with FBInk: the sweep wedge and clock
-  every 0.5 s (GL16), a flashing full refresh (GC16) once per revolution.
+  regions as PNGs and paints them with FBInk: a quick GL16 partial
+  refresh of whatever changed (checked every 10 s), and a flashing GC16
+  full refresh every 10 minutes to clear ghosting. Optional **night
+  hours**: full refresh every 30 minutes only, and the front light set to
+  `night_light` (your own level comes back in the morning). All in
+  `[display]` in cfg.toml (see cfg.toml.example) or the matching
+  variables (`UPDATE_SECS`, `FULL_REFRESH_MIN`, `PAGE_SECS`, `NIGHT_HOURS`,
+  `NIGHT_LIGHT`, `NIGHT_REFRESH_MIN`). Night hours use the container's
+  `TZ`.
   Install on a WinterBreak-jailbroken Kindle: copy
   `kindle/extensions/vessel-radar` to `extensions/vessel-radar` on the
   Kindle, set `SERVER=` in its `radar.conf`, and copy

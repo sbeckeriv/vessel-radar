@@ -2,7 +2,8 @@
 //!
 //! - Holds the single aisstream.io connection (or plays a capture file).
 //! - Renders the Kindle Paperwhite radar and serves it as partial-refresh
-//!   updates over HTTP (`http`), for `kindle/radar.sh` to paint.
+//!   updates over HTTP (`http`), for `kindle/radar.sh` to paint, on an
+//!   e-ink-friendly schedule with night hours (`schedule`).
 //! - Relays the raw AIS messages over a WebSocket (`relay`) that looks like
 //!   aisstream.io, for the round ESP32 display and anything else.
 
@@ -10,6 +11,7 @@ pub mod frames;
 pub mod http;
 pub mod hub;
 pub mod relay;
+pub mod schedule;
 pub mod settings;
 
 use std::net::SocketAddr;
@@ -91,6 +93,7 @@ pub fn start(config: AppConfig, options: settings::Options) -> Result<Running, S
         cache: Mutex::default(),
         epoch: Instant::now(),
         clock: local_clock,
+        schedule: options.schedule.clone(),
     });
     let http_addr = http::spawn(options.http_addr, app, 4)?;
     let relay_addr = relay::spawn(options.relay_addr, hub.clone())

@@ -11,14 +11,34 @@
 //! | `REPLAY_FILE` | play a capture file instead of the live feed (demo) |
 //! | `HTTP_PORT` | Kindle endpoint, default 8080 |
 //! | `RELAY_PORT` | AIS relay WebSocket for the ESP32, default 8081 |
+//! | `UPDATE_SECS`, `FULL_REFRESH_MIN`, `PAGE_SECS` | Kindle timing, as `[display]` |
+//! | `NIGHT_HOURS`, `NIGHT_LIGHT`, `NIGHT_REFRESH_MIN` | night mode, as `[display]` |
+//!
+//! The Kindle's timing lives in an optional `[display]` section of the
+//! config file (see `schedule` and cfg.toml.example):
+//!
+//! ```toml
+//! [display]
+//! update_secs = 10          # how often changed areas are repainted
+//! full_refresh_min = 10     # flashing full refresh (clears ghosting)
+//! page_secs = 20            # info panel page turn
+//! night = "22:00-07:00"     # local time (TZ); omit for no night mode
+//! night_light = 0           # front light 0-24 at night
+//! night_refresh_min = 30    # full refresh interval at night
+//! ```
 //!
 //! Without a config file, `HOME_LAT`, `HOME_LON` and either `AIS_API_KEY`
 //! or `REPLAY_FILE` are required.
 
 use std::net::SocketAddr;
+use std::time::Duration;
+
+use serde::Deserialize;
 
 use radar_core::config::SourceConfig;
 use radar_core::AppConfig;
+
+use crate::schedule::{NightHours, Schedule};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/config/cfg.toml";
 
@@ -27,6 +47,33 @@ pub struct Options {
     pub http_addr: SocketAddr,
     pub relay_addr: SocketAddr,
     pub range_index: Option<usize>,
+    pub schedule: Schedule,
+}
+
+/// The `[display]` section; every key optional.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplaySection {
+    update_secs: Option<f64>,
+    full_refresh_min: Option<f64>,
+    page_secs: Option<f64>,
+    night: Option<String>,
+    night_light: Option<u8>,
+    night_refresh_min: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FileDisplay {
+    #[serde(default)]
+    display: DisplaySection,
+}
+
+fn secs(key: &str, v: f64) -> Result<Duration, String> {
+    if v.is_finite() && v > 0.0 {
+        Ok(Duration::from_secs_f64(v))
+    } else {
+        Err(format!("{key} = {v} must be more than 0"))
+    }
 }
 
 /// `file`: the config file's contents, if there is one. `env`: variable
@@ -108,10 +155,45 @@ pub fn resolve(
             None => Ok(default),
         }
     };
+    let display = match file {
+        Some(raw) => {
+            toml::from_str::<FileDisplay>(raw)
+                .map_err(|e| format!("invalid config file [display]: {e}"))?
+                .display
+        }
+        None => DisplaySection::default(),
+    };
+    let mut schedule = Schedule::default();
+    let pick = |key: &str, file_v: Option<f64>| -> Result<Option<f64>, String> {
+        Ok(num(key)?.or(file_v))
+    };
+    if let Some(v) = pick("UPDATE_SECS", display.update_secs)? {
+        schedule.update = secs("update_secs", v)?;
+    }
+    if let Some(v) = pick("FULL_REFRESH_MIN", display.full_refresh_min)? {
+        schedule.full_refresh = secs("full_refresh_min", v * 60.0)?;
+    }
+    if let Some(v) = pick("PAGE_SECS", display.page_secs)? {
+        schedule.page = secs("page_secs", v)?;
+    }
+    if let Some(v) = pick("NIGHT_REFRESH_MIN", display.night_refresh_min)? {
+        schedule.night_refresh = secs("night_refresh_min", v * 60.0)?;
+    }
+    if let Some(hours) = env("NIGHT_HOURS").or(display.night) {
+        schedule.night = Some(NightHours::parse(&hours)?);
+    }
+    match (int("NIGHT_LIGHT")?, display.night_light) {
+        (Some(v), _) => schedule.night_light = v.min(255) as u8,
+        (None, Some(v)) => schedule.night_light = v,
+        _ => {}
+    }
+    schedule.validate()?;
+
     let options = Options {
         http_addr: SocketAddr::from(([0, 0, 0, 0], port("HTTP_PORT", 8080)?)),
         relay_addr: SocketAddr::from(([0, 0, 0, 0], port("RELAY_PORT", 8081)?)),
         range_index: int("RANGE_INDEX")?.map(|i| i as usize),
+        schedule,
     };
     Ok((config, options))
 }
@@ -181,6 +263,59 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(&cfg.source, SourceConfig::Replay(c) if c.path == "/data/c.jsonl"));
+    }
+
+    const BASE: &str =
+        "home_lat = 1.0\nhome_lon = 2.0\n[source]\nname = \"replay\"\npath = \"x\"\n";
+
+    #[test]
+    fn display_defaults_without_a_section() {
+        let (_, opts) = resolve(Some(BASE), &env(&[])).unwrap();
+        assert_eq!(opts.schedule, Schedule::default());
+    }
+
+    #[test]
+    fn display_section_and_env_overrides() {
+        let file = format!(
+            "{BASE}[display]\nupdate_secs = 15\nfull_refresh_min = 20\npage_secs = 30\nnight = \"22:00-07:00\"\nnight_light = 2\nnight_refresh_min = 60\n"
+        );
+        let (_, opts) = resolve(Some(&file), &env(&[])).unwrap();
+        let s = &opts.schedule;
+        assert_eq!(s.update, Duration::from_secs(15));
+        assert_eq!(s.full_refresh, Duration::from_secs(20 * 60));
+        assert_eq!(s.page, Duration::from_secs(30));
+        assert_eq!(s.night, Some(NightHours::parse("22:00-07:00").unwrap()));
+        assert_eq!(s.night_light, 2);
+        assert_eq!(s.night_refresh, Duration::from_secs(3600));
+
+        let (_, opts) = resolve(
+            Some(&file),
+            &env(&[
+                ("NIGHT_HOURS", "23:30-06:00"),
+                ("NIGHT_LIGHT", "0"),
+                ("UPDATE_SECS", "5"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            opts.schedule.night,
+            Some(NightHours::parse("23:30-06:00").unwrap())
+        );
+        assert_eq!(opts.schedule.night_light, 0);
+        assert_eq!(opts.schedule.update, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn bad_display_settings_explain_themselves() {
+        for (extra, want) in [
+            ("[display]\nnight = \"late\"\n", "night hours"),
+            ("[display]\nnight_light = 30\n", "above 24"),
+            ("[display]\nupdate_secs = 0\n", "more than 0"),
+            ("[display]\nupdate_sec = 10\n", "unknown field"),
+        ] {
+            let err = resolve(Some(&format!("{BASE}{extra}")), &env(&[])).unwrap_err();
+            assert!(err.contains(want), "{extra:?}: {err}");
+        }
     }
 
     #[test]

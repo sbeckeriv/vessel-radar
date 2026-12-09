@@ -3,9 +3,11 @@
 #
 # Asks radar-server what changed since the frame on screen, downloads just
 # those regions as PNGs, and paints them with FBInk: a quick partial
-# refresh for each 0.5s sweep step, a flashing full refresh once per
-# revolution (clears ghosting). Uses the FBInk that WinterBreak installs
-# (/mnt/us/libkh/bin/fbink), and curl or wget.
+# refresh where something moved, a flashing full refresh every 10 minutes
+# (clears ghosting). The server sets the pace (see [display] in its
+# cfg.toml); during its night hours it also says what front light level to
+# use, and the light you had goes back on in the morning. Uses the FBInk
+# that WinterBreak installs (/mnt/us/libkh/bin/fbink), and curl or wget.
 #
 # Start it from the "Vessel Radar" scriptlet in the library (or KUAL on
 # older jailbreaks). Quit by tapping the [X] in the top-left corner or
@@ -108,6 +110,29 @@ list_input_devs() {
 light_get() { lipc-get-prop com.lab126.powerd flIntensity 2>/dev/null; }
 light_set() { lipc-set-prop com.lab126.powerd flIntensity "$1" 2>/dev/null; }
 
+# Night mode: the server adds "light <level>" to its replies during its
+# night hours. Remember the user's level when night starts, put it back
+# when the replies stop carrying it. A tap at night still changes the light
+# (it sticks until morning: only a change in the server's level is applied).
+NIGHT_LEVEL=""
+DAY_LEVEL=""
+apply_light() {
+    have_cmd lipc-set-prop || return 0
+    if [ -n "$1" ]; then
+        [ "$1" = "$NIGHT_LEVEL" ] && return 0
+        [ -z "$NIGHT_LEVEL" ] && DAY_LEVEL=$(light_get)
+        NIGHT_LEVEL=$1
+        light_set "$1"
+        echo "radar: night hours, light -> $1 (was ${DAY_LEVEL:-?})" >&2
+    elif [ -n "$NIGHT_LEVEL" ]; then
+        NIGHT_LEVEL=""
+        if [ -n "$DAY_LEVEL" ]; then
+            light_set "$DAY_LEVEL"
+            echo "radar: morning, light -> $DAY_LEVEL" >&2
+        fi
+    fi
+}
+
 # First level in LIGHT_LEVELS above `current`, wrapping to the first.
 next_light_level() {
     current=${1:-0}
@@ -142,6 +167,15 @@ read_touch_xy() {
             }
             if (x != "" && y != "") print x, y
         }'
+}
+
+# Whether region "x y w h" overlaps the exit zone (so painting it covered
+# the [X]).
+covers_exit_zone() {
+    # shellcheck disable=SC2086
+    set -- $1 $EXIT_ZONE
+    [ "$1" -lt $(($5 + $7)) ] && [ $(($1 + $3)) -gt "$5" ] &&
+        [ "$2" -lt $(($6 + $8)) ] && [ $(($2 + $4)) -gt "$6" ]
 }
 
 in_exit_zone() {
@@ -277,11 +311,13 @@ while :; do
         continue
     fi
 
-    # "seq <n> <full|partial|none>", then one "x y w h" line per region.
+    # "seq <n> <full|partial|none> [light <0-24>]", then one "x y w h"
+    # line per region.
     # shellcheck disable=SC2046 # split into words on purpose
     set -- $(echo "$resp" | head -n 1)
     seq=$2
     kind=$3
+    if [ "${4-}" = light ]; then want_light=${5-}; else want_light=""; fi
     if [ "$1" != seq ] || [ -z "$seq" ]; then
         echo "radar: bad reply: $resp" >&2
         have=""
@@ -294,6 +330,7 @@ while :; do
         regions=$(echo "$resp" | sed 1d)
         saved_ifs=$IFS
         IFS=$NL
+        redraw_x=0
         for region in $regions; do
             IFS=$saved_ifs
             # Checked right before painting, so a quit request never waits
@@ -308,6 +345,7 @@ while :; do
                 else
                     # GL16 partial: 16 grays, no flash, ~0.3s.
                     "$FBINK" -q -W GL16 -g file="$TMP",x="$1",y="$2"
+                    covers_exit_zone "$region" && redraw_x=1
                 fi
             else
                 ok=0 # frame expired (410) or network blip: start over
@@ -315,7 +353,9 @@ while :; do
             IFS=$NL
         done
         IFS=$saved_ifs
+        [ "$redraw_x" = 1 ] && draw_exit_button
     fi
+    apply_light "$want_light"
     if [ "$ok" = 1 ]; then have=$seq; else have=""; fi
 
     updates=$((updates + 1))

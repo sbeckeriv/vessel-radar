@@ -2,9 +2,9 @@
 //!
 //! The Kindle's loop (see `kindle/radar.sh`):
 //!
-//! 1. `GET /update?have=<seq>` — long-polls until there's a frame newer
-//!    than the one the Kindle shows (at most one sweep step, 0.5s), then
-//!    answers with a header line and the regions to repaint:
+//! 1. `GET /update?have=<seq>` — long-polls (up to `LONG_POLL`) until the
+//!    screen needs changing (see `schedule`), then answers with a header
+//!    line and the regions to repaint:
 //!
 //!    ```text
 //!    seq 1234 partial
@@ -13,8 +13,10 @@
 //!    ```
 //!
 //!    `full` means repaint everything with a flashing refresh (one region,
-//!    the whole screen). `none` (only when `have` is still current after
-//!    the wait) means nothing to do. `have` omitted or unknown = `full`.
+//!    the whole screen). `none` means nothing to do; the Kindle keeps its
+//!    frame and asks again. `have` omitted or unknown = `full`. During
+//!    night hours the header ends with `light <0-24>`, the front light
+//!    level to use; its absence means leave the light as the user set it.
 //! 2. `GET /crop/<seq>/<x>/<y>/<w>/<h>.png` per region — a grayscale PNG
 //!    to paint at x,y. 410 Gone if that frame has been dropped from the
 //!    cache; the Kindle then starts over with a full refresh.
@@ -27,35 +29,41 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::schedule::{Decision, Schedule};
+
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 use radar_core::render::ClockTime;
 use radar_core::source::LinkStatus;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::frames::{self, FrameCache, GrayFrame, Plan};
+use crate::frames::{self, FrameCache, GrayFrame};
 use crate::hub::Hub;
 
 pub struct App {
     pub hub: Arc<Mutex<Hub>>,
     pub cache: Mutex<FrameCache>,
-    /// Step 0 of the sweep.
+    /// Start of tick 0.
     pub epoch: Instant,
     pub clock: fn() -> ClockTime,
+    pub schedule: Schedule,
 }
 
+/// Longest an `/update` request is held open. Under the Kindle's 5s
+/// fetch timeout, so a quiet radar answers `none` rather than timing out.
+pub const LONG_POLL: Duration = Duration::from_secs(4);
+
 impl App {
-    pub fn current_step(&self) -> u64 {
-        (self.epoch.elapsed().as_secs_f64() / frames::step_duration().as_secs_f64()) as u64
+    pub fn current_tick(&self) -> u64 {
+        (self.epoch.elapsed().as_secs_f64() / self.schedule.update.as_secs_f64()) as u64
     }
 
-    /// Wait (at most one step) until the step after `step` begins.
-    fn wait_past(&self, step: u64) {
-        let next = frames::step_duration().as_secs_f64() * (step + 1) as f64;
-        let wait = next - self.epoch.elapsed().as_secs_f64();
-        if wait > 0.0 {
-            thread::sleep(Duration::from_secs_f64(
-                wait.min(frames::step_duration().as_secs_f64()),
-            ));
+    /// Sleep until tick `tick + 1` begins, but not past `deadline`.
+    fn sleep_past(&self, tick: u64, deadline: Instant) {
+        let next = self.epoch + self.schedule.update.mul_f64((tick + 1) as f64);
+        let until = next.min(deadline);
+        let now = Instant::now();
+        if until > now {
+            thread::sleep(until - now);
         }
     }
 
@@ -66,7 +74,7 @@ impl App {
         }
         let rendered = {
             let hub = self.hub.lock().unwrap();
-            frames::render(&hub, seq, (self.clock)())
+            frames::render(&hub, seq, self.schedule.page(seq), (self.clock)())
         };
         let mut cache = self.cache.lock().unwrap();
         // Another request may have rendered it meanwhile; keep the first.
@@ -76,22 +84,60 @@ impl App {
         }
     }
 
+    /// Answer `/update?have=<have>`: hold the request until the screen
+    /// needs changing or `LONG_POLL` runs out.
     pub fn update(&self, have: Option<u64>) -> String {
-        let mut now = self.current_step();
-        if have == Some(now) {
-            self.wait_past(now);
-            now = self.current_step();
+        self.update_within(have, LONG_POLL)
+    }
+
+    pub fn update_within(&self, mut have: Option<u64>, wait: Duration) -> String {
+        let deadline = Instant::now() + wait;
+        loop {
+            let now = self.current_tick();
+            let clock = (self.clock)();
+            let light = self.schedule.light(clock);
+            let decision = self
+                .schedule
+                .decide(have, now, self.schedule.is_night(clock));
+            let answer = match decision {
+                Decision::Full => Some(("full", vec![frames::full_screen()])),
+                Decision::Nothing => None,
+                Decision::Diff => {
+                    let old = have.and_then(|h| self.cache.lock().unwrap().get(h));
+                    match old {
+                        // Dropped from the cache: start over.
+                        None => Some(("full", vec![frames::full_screen()])),
+                        Some(old) => {
+                            let rects = frames::dirty_rects(&old, &self.frame(now));
+                            if rects.is_empty() {
+                                // Same picture: the Kindle already shows `now`.
+                                have = Some(now);
+                                None
+                            } else {
+                                Some(("partial", rects))
+                            }
+                        }
+                    }
+                }
+            };
+            if let Some((kind, rects)) = answer {
+                self.frame(now); // so the crops are there when asked for
+                return Self::reply(now, kind, &rects, light);
+            }
+            if Instant::now() >= deadline {
+                // `have` is Some here: None always decides Full.
+                return Self::reply(have.unwrap_or(now), "none", &[], light);
+            }
+            self.sleep_past(now, deadline);
         }
-        let plan = frames::plan_update(have, now);
-        let (kind, rects) = match plan {
-            Plan::None => ("none", vec![]),
-            Plan::Full => ("full", vec![frames::full_screen()]),
-            Plan::Partial(rects) => ("partial", rects),
-        };
-        if kind != "none" {
-            self.frame(now); // so the crops are there when asked for
+    }
+
+    fn reply(seq: u64, kind: &str, rects: &[Rectangle], light: Option<u8>) -> String {
+        let mut body = format!("seq {seq} {kind}");
+        if let Some(level) = light {
+            body += &format!(" light {level}");
         }
-        let mut body = format!("seq {now} {kind}\n");
+        body.push('\n');
         for r in rects {
             body += &format!(
                 "{} {} {} {}\n",
@@ -168,7 +214,7 @@ pub fn handle(app: &App, request: Request) {
             }
         }
     } else if path == "/frame.png" {
-        let frame = app.frame(app.current_step());
+        let frame = app.frame(app.current_tick());
         png(frames::crop_png(&frame, &frames::full_screen()))
     } else if path == "/healthz" {
         let hub = app.hub.lock().unwrap();
@@ -219,6 +265,139 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::NightHours;
+    use radar_core::ais::ContactUpdate;
+    use radar_core::{GeoPoint, RadarState};
+
+    fn noon() -> ClockTime {
+        ClockTime {
+            hour: 12,
+            minute: 0,
+            second: 0,
+        }
+    }
+
+    fn midnight() -> ClockTime {
+        ClockTime {
+            hour: 0,
+            minute: 30,
+            second: 0,
+        }
+    }
+
+    fn app(clock: fn() -> ClockTime) -> App {
+        App {
+            hub: Arc::new(Mutex::new(Hub::new(RadarState::new(GeoPoint::new(
+                48.275, -122.805,
+            ))))),
+            cache: Mutex::default(),
+            epoch: Instant::now(),
+            clock,
+            schedule: Schedule {
+                update: Duration::from_millis(100),
+                full_refresh: Duration::from_secs(60),
+                night_refresh: Duration::from_secs(60),
+                night: Some(NightHours::parse("22:00-07:00").unwrap()),
+                night_light: 3,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn head(body: &str) -> Vec<String> {
+        body.lines()
+            .next()
+            .unwrap()
+            .split(' ')
+            .map(String::from)
+            .collect()
+    }
+
+    fn seq_of(body: &str) -> u64 {
+        head(body)[1].parse().unwrap()
+    }
+
+    #[test]
+    fn quiet_radar_answers_none_and_keeps_the_frame() {
+        let app = app(noon);
+        let first = app.update(None);
+        assert_eq!(head(&first)[2], "full");
+        let have = seq_of(&first);
+        let next = app.update_within(Some(have), Duration::from_millis(400));
+        assert_eq!(head(&next)[2], "none", "{next}");
+        assert_eq!(next.lines().count(), 1, "no regions");
+        assert_eq!(head(&next).len(), 3, "no light by day");
+        // The Kindle may claim the newer seq: same picture, still cached.
+        assert!(app.cache.lock().unwrap().get(seq_of(&next)).is_some());
+    }
+
+    #[test]
+    fn a_new_vessel_repaints_only_around_it() {
+        let app = app(noon);
+        let have = seq_of(&app.update(None));
+        app.hub.lock().unwrap().state.apply_update(ContactUpdate {
+            mmsi: 366_000_001,
+            lat: Some(48.30),
+            lon: Some(-122.78),
+            name: Some("TEST".into()),
+            ..Default::default()
+        });
+        let body = app.update_within(Some(have), Duration::from_millis(400));
+        assert_eq!(head(&body)[2], "partial", "{body}");
+        let area: u64 = body
+            .lines()
+            .skip(1)
+            .map(|l| {
+                let n: Vec<u64> = l.split(' ').map(|v| v.parse().unwrap()).collect();
+                n[2] * n[3]
+            })
+            .sum();
+        let screen = (frames::full_screen().size.width * frames::full_screen().size.height) as u64;
+        assert!(
+            area > 0 && area < screen / 2,
+            "repainted {area} of {screen} px"
+        );
+    }
+
+    #[test]
+    fn night_sets_the_light_and_skips_partials() {
+        let app = app(midnight);
+        let first = app.update(None);
+        assert_eq!(head(&first)[2..], ["full", "light", "3"]);
+        let have = seq_of(&first);
+        app.hub.lock().unwrap().state.apply_update(ContactUpdate {
+            mmsi: 366_000_002,
+            lat: Some(48.30),
+            lon: Some(-122.78),
+            ..Default::default()
+        });
+        let next = app.update_within(Some(have), Duration::from_millis(400));
+        assert_eq!(
+            head(&next)[1..],
+            [have.to_string().as_str(), "none", "light", "3"]
+        );
+    }
+
+    #[test]
+    fn a_full_refresh_comes_round_on_schedule() {
+        let mut app = app(noon);
+        app.schedule.full_refresh = Duration::from_millis(300); // every 3 ticks
+        let have = seq_of(&app.update(None));
+        let mut kinds = Vec::new();
+        let mut have = have;
+        while kinds.len() < 6 {
+            let body = app.update_within(Some(have), Duration::from_millis(150));
+            let h = head(&body);
+            if h[2] != "none" {
+                kinds.push(h[2].clone());
+            }
+            have = seq_of(&body);
+        }
+        assert!(
+            kinds.iter().all(|k| k == "full"),
+            "quiet radar: only the scheduled fulls, {kinds:?}"
+        );
+    }
 
     #[test]
     fn crop_paths_parse_strictly() {
