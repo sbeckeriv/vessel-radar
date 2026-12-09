@@ -21,11 +21,11 @@ COPY capture.jsonl ./
 RUN touch radar-core/src/lib.rs radar-server/src/lib.rs radar-server/src/main.rs \
  && cargo build --release --locked -p radar-server
 
-FROM debian:bookworm-slim
-# tzdata: the Kindle's refresh clock shows local time (set TZ).
-RUN apt-get update \
- && apt-get install -y --no-install-recommends tzdata \
- && rm -rf /var/lib/apt/lists/*
+# Distroless: glibc + libgcc (what the Rust binary links), CA certs and
+# time zones (the Kindle's refresh clock honors TZ), and nothing else — no
+# shell or package manager. Same Debian 12 base as the build stage, so the
+# glibc versions match. ~25 MB instead of ~80 MB for debian-slim.
+FROM gcr.io/distroless/cc-debian12
 COPY --from=build /src/target/release/radar-server /usr/local/bin/radar-server
 # Demo feed: REPLAY_FILE=/usr/share/vessel-radar/capture.jsonl
 COPY --from=build /src/capture.jsonl /usr/share/vessel-radar/capture.jsonl

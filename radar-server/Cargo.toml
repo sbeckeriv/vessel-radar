@@ -10,6 +10,8 @@ radar-core = { path = "../radar-core", features = ["kindle", "aisstream"] }
 embedded-graphics = "0.8"
 # rustls + bundled roots: no OpenSSL or CA store needed in the image.
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+# tungstenite's rustls comes without a crypto backend; choose ring.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tiny_http = "0.12"
 png = "0.17"
 serde_json = "1"

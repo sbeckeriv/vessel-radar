@@ -34,6 +34,16 @@ pub struct Running {
     pub hub: Arc<Mutex<Hub>>,
 }
 
+/// Pick rustls' crypto backend (ring) for the whole process. Without one,
+/// building the TLS config for aisstream's `wss://` panics. Idempotent.
+// rustls deprecates ring's provider in favor of aws-lc-rs (post-quantum
+// key exchange), which needs cmake/clang in the image to build; ring's
+// classic TLS 1.3 is all a public AIS feed needs.
+#[allow(deprecated)]
+pub fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Local time of day for the refresh clock (honors `TZ`).
 pub fn local_clock() -> ClockTime {
     use chrono::Timelike;
@@ -55,6 +65,7 @@ fn make_source(config: &AppConfig) -> Result<Box<dyn VesselDataSource + Send>, S
 
 /// Start everything on background threads and return the bound addresses.
 pub fn start(config: AppConfig, options: settings::Options) -> Result<Running, String> {
+    install_tls_provider();
     let (mut state, unknown_icons) = RadarState::from_config(&config);
     for key in unknown_icons {
         eprintln!("config: unknown icon name {key:?} in [icon_overrides]");

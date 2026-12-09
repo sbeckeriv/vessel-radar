@@ -16,6 +16,14 @@ fn main() {
     let (config, options) =
         radar_server::settings::resolve(file.as_deref(), &env).unwrap_or_else(|e| fail(&e));
 
+    // A panic on any thread (the feed, a relay client) must take the whole
+    // server down: a container that's up but deaf looks healthy in Unraid.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::exit(101);
+    }));
+
     // `docker stop` sends SIGTERM; as PID 1 we must exit on it ourselves.
     ctrlc::set_handler(|| std::process::exit(0)).expect("signal handler");
 
