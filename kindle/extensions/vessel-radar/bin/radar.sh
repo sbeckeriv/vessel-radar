@@ -8,15 +8,35 @@
 # (/mnt/us/libkh/bin/fbink), and curl or wget.
 #
 # Start it from the "Vessel Radar" scriptlet in the library (or KUAL on
-# older jailbreaks). Press the power button to quit: the Kindle UI comes
-# back. Settings: radar.conf next to this folder's bin/, or environment.
+# older jailbreaks). Quit by tapping the [X] in the top-left corner or
+# pressing the power button: the Kindle UI comes back. Tap anywhere else to
+# step the front light. Settings: radar.conf next to this folder's bin/, or
+# environment.
 
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 # The environment wins over radar.conf, which wins over the defaults.
 env_server=${SERVER-}
+env_servers=${SERVERS-}
 env_fbink=${FBINK-}
+SERVER=""
+SERVERS=""
 [ -f "$DIR/radar.conf" ] && . "$DIR/radar.conf"
-SERVER=${env_server:-${SERVER:-http://192.168.1.10:8080}}
+# One or more server addresses, tried in order: the first that answers is
+# used until it stops answering, then the next (e.g. public, then LAN).
+SERVERS=${env_servers:-${env_server:-${SERVERS:-${SERVER:-http://192.168.1.10:8080}}}}
+SERVER_COUNT=$(echo $SERVERS | wc -w)
+server_index=1
+SERVER=$(echo $SERVERS | cut -d' ' -f1)
+
+# Move to the next address in SERVERS (wrapping); true when it wrapped all
+# the way round, i.e. every address has now failed once.
+next_server() {
+    [ "$SERVER_COUNT" -le 1 ] && return 0
+    server_index=$((server_index % SERVER_COUNT + 1))
+    SERVER=$(echo $SERVERS | cut -d' ' -f"$server_index")
+    echo "radar: trying $SERVER" >&2
+    [ "$server_index" = 1 ]
+}
 if [ -z "${env_fbink}${FBINK:-}" ]; then
     for candidate in /mnt/us/libkh/bin/fbink "$(command -v fbink)" /mnt/us/koreader/fbink; do
         [ -n "$candidate" ] && [ -x "$candidate" ] && FBINK=$candidate && break
@@ -25,18 +45,147 @@ fi
 FBINK=${env_fbink:-${FBINK:-fbink}}
 TMP=${TMP:-/tmp/vessel-radar.png}
 PIDFILE=${PIDFILE:-/tmp/vessel-radar.pid}
+# Tap anywhere to step the front light through these levels (0-24).
+LIGHT_LEVELS=${LIGHT_LEVELS:-0 6 12 18 24}
+# Tap inside this box to quit: "x y width height" in screen pixels. The
+# [X] is drawn in it.
+EXIT_ZONE=${EXIT_ZONE:-0 0 220 160}
+# Input devices; found automatically when empty.
+TOUCH_DEV=${TOUCH_DEV:-}
+KEY_DEVS=${KEY_DEVS:-}
+# Bytes per input event: 16 on 32-bit Kindles (PW3), 24 with 64-bit time.
+EVENT_SIZE=${EVENT_SIZE:-16}
+STOPFILE=${STOPFILE:-/tmp/vessel-radar.stop}
 # Testing aid: stop after this many updates (0 = run forever).
 MAX_UPDATES=${MAX_UPDATES:-0}
 # Leave the Kindle UI running (testing / debugging).
 KEEP_FRAMEWORK=${KEEP_FRAMEWORK:-0}
 
-# The power button puts powerd into screensaver/suspend: our cue to quit.
-power_pressed() {
+# Fallback quit signal: powerd going to screensaver/suspend. Firmware
+# differs in what it exposes (`state`, or a long `status`); check both.
+powerd_sleeping() {
     have_cmd lipc-get-prop || return 1
-    case $(lipc-get-prop com.lab126.powerd state 2>/dev/null) in
-        screenSaver | readyToSuspend | suspended) return 0 ;;
+    s="$(lipc-get-prop com.lab126.powerd state 2>/dev/null) $(lipc-get-prop com.lab126.powerd status 2>/dev/null | head -n 1)"
+    case $(echo "$s" | tr '[:upper:]' '[:lower:]' | tr -d ' ') in
+        *screensaver* | *readytosuspend* | *suspended*) return 0 ;;
     esac
     return 1
+}
+
+request_stop() {
+    echo "radar: $1, exiting" >&2
+    : >"$STOPFILE"
+}
+
+want_stop() {
+    [ -e "$STOPFILE" ] && return 0
+    if powerd_sleeping; then
+        request_stop "powerd went to sleep"
+        return 0
+    fi
+    return 1
+}
+
+# --- Input: [X] to quit, power button to quit, tap for the light -----------
+
+# One line per input device: "touch /dev/input/eventN" for the device that
+# reports absolute coordinates, "keys /dev/input/eventN" for button devices.
+list_input_devs() {
+    [ -r /proc/bus/input/devices ] || return 1
+    awk '
+        function flush() {
+            if (ev != "") print (abs ? "touch" : (key ? "keys" : "other")), "/dev/input/" ev
+            ev = ""; abs = 0; key = 0
+        }
+        /^I:/ { flush() }
+        /^H: Handlers=/ { if (match($0, /event[0-9]+/)) ev = substr($0, RSTART, RLENGTH) }
+        /^B: ABS=/ { abs = 1 }
+        /^B: KEY=/ { key = 1 }
+        END { flush() }
+    ' /proc/bus/input/devices
+}
+
+light_get() { lipc-get-prop com.lab126.powerd flIntensity 2>/dev/null; }
+light_set() { lipc-set-prop com.lab126.powerd flIntensity "$1" 2>/dev/null; }
+
+# First level in LIGHT_LEVELS above `current`, wrapping to the first.
+next_light_level() {
+    current=${1:-0}
+    first=""
+    for level in $LIGHT_LEVELS; do
+        [ -z "$first" ] && first=$level
+        if [ "$level" -gt "$current" ]; then
+            echo "$level"
+            return
+        fi
+    done
+    echo "$first"
+}
+
+# Block until the next touch, then print where it landed ("x y"), or
+# nothing if the events carried no position. Reads the first few events of
+# the touch (position comes first); the rest arrive while the device is
+# closed and are dropped. Fails when the device can't be read.
+read_touch_xy() {
+    raw=$(dd if="$1" bs="$EVENT_SIZE" count=6 2>/dev/null | od -An -v -t u2) || return 1
+    [ -n "$raw" ] || return 1
+    echo "$raw" | awk -v per=$((EVENT_SIZE / 2)) '
+        { for (i = 1; i <= NF; i++) w[n++] = $i }
+        END {
+            # input_event: time (per-4 words), type, code, value (2 words)
+            for (e = 0; e + per <= n; e += per) {
+                type = w[e + per - 4]; code = w[e + per - 3]
+                value = w[e + per - 2] + 65536 * w[e + per - 1]
+                if (type != 3) continue  # EV_ABS
+                if ((code == 53 || code == 0) && x == "") x = value  # ABS_MT_POSITION_X / ABS_X
+                if ((code == 54 || code == 1) && y == "") y = value  # ABS_MT_POSITION_Y / ABS_Y
+            }
+            if (x != "" && y != "") print x, y
+        }'
+}
+
+in_exit_zone() {
+    # shellcheck disable=SC2086 # "x y w h"
+    set -- $EXIT_ZONE
+    [ "$3" -gt 0 ] && [ "$4" -gt 0 ] || return 1
+    [ "$TAP_X" -ge "$1" ] && [ "$TAP_X" -lt $(($1 + $3)) ] &&
+        [ "$TAP_Y" -ge "$2" ] && [ "$TAP_Y" -lt $(($2 + $4)) ]
+}
+
+touch_loop() {
+    while xy=$(read_touch_xy "$1"); do
+        if [ -n "$xy" ]; then
+            # shellcheck disable=SC2086
+            set -- "$1" $xy
+            TAP_X=$2
+            TAP_Y=$3
+            echo "radar: tap at $TAP_X,$TAP_Y" >&2
+            if in_exit_zone; then
+                request_stop "[X] tapped"
+                return
+            fi
+        fi
+        if have_cmd lipc-set-prop; then
+            level=$(next_light_level "$(light_get)")
+            light_set "$level"
+            echo "radar: light -> $level" >&2
+        fi
+        sleep 1
+    done
+}
+
+# The power button is its own input device: any event on it means quit
+# (powerd also sees the press; we just get there first).
+key_loop() {
+    if dd if="$1" of=/dev/null bs="$EVENT_SIZE" count=1 2>/dev/null; then
+        request_stop "button pressed ($1)"
+    fi
+}
+
+# The [X] in the exit zone's corner. Redrawn after every full refresh,
+# which paints the whole screen from the server's frame.
+draw_exit_button() {
+    "$FBINK" -q -S 3 -x 1 -y 1 "[X]" 2>/dev/null
 }
 
 fetch_text() { curl -fsS -m 5 "$1" 2>/dev/null || wget -q -T 5 -O - "$1"; }
@@ -56,7 +205,12 @@ start_ui() {
 }
 
 cleanup() {
-    rm -f "$PIDFILE" "$TMP"
+    for pid in $INPUT_PIDS; do kill "$pid" 2>/dev/null; done
+    # The readers' blocked dd processes (a level below the loops) too.
+    if have_cmd pkill; then
+        for dev in $TOUCH_DEV $KEY_DEVS; do pkill -f "dd if=$dev " 2>/dev/null; done
+    fi
+    rm -f "$PIDFILE" "$TMP" "$STOPFILE"
     if [ "$KEEP_FRAMEWORK" = 0 ]; then
         have_cmd lipc-set-prop && lipc-set-prop com.lab126.powerd preventScreenSaver 0
         start_ui
@@ -68,7 +222,12 @@ if [ ! -x "$FBINK" ] && ! have_cmd "$FBINK"; then
     exit 1
 fi
 
+NL='
+'
+rm -f "$STOPFILE"
+INPUT_PIDS=""
 echo $$ > "$PIDFILE"
+echo "radar: server $SERVER${SERVER_COUNT:+ (of: $SERVERS)}" >&2
 trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT
 
@@ -81,20 +240,40 @@ if [ "$KEEP_FRAMEWORK" = 0 ]; then
     "$FBINK" -q -c -f
 fi
 
+devices=$(list_input_devs)
+[ -n "$devices" ] && echo "radar: input devices:$NL$devices" >&2
+[ -z "$TOUCH_DEV" ] && TOUCH_DEV=$(echo "$devices" | awk '$1 == "touch" { print $2; exit }')
+[ -z "$KEY_DEVS" ] && KEY_DEVS=$(echo "$devices" | awk '$1 == "keys" { print $2 }')
+if [ -n "$TOUCH_DEV" ] && [ -r "$TOUCH_DEV" ]; then
+    touch_loop "$TOUCH_DEV" &
+    INPUT_PIDS="$INPUT_PIDS $!"
+    echo "radar: touch on $TOUCH_DEV: [X] top-left quits, elsewhere steps the light" >&2
+else
+    echo "radar: no touchscreen found; tap controls off" >&2
+fi
+for dev in $KEY_DEVS; do
+    [ -r "$dev" ] || continue
+    key_loop "$dev" &
+    INPUT_PIDS="$INPUT_PIDS $!"
+    echo "radar: watching $dev for the power button" >&2
+done
+draw_exit_button
+
 have=""
 updates=0
-NL='
-'
 while :; do
-    if power_pressed; then
-        echo "radar: power button pressed, exiting" >&2
-        break
-    fi
+    want_stop && break
     resp=$(fetch_text "$SERVER/update${have:+?have=$have}")
     if [ -z "$resp" ]; then
-        "$FBINK" -q -m -y -3 "radar: can't reach $SERVER - retrying"
+        echo "radar: no answer from $SERVER" >&2
         have=""
-        sleep 5
+        # Another address to try first? Only pause once all have failed.
+        next_server || continue
+        "$FBINK" -q -m -y -3 "radar: can't reach $SERVERS - retrying"
+        for _ in 1 2 3 4 5; do
+            want_stop && break 2
+            sleep 1
+        done
         continue
     fi
 
@@ -117,11 +296,15 @@ while :; do
         IFS=$NL
         for region in $regions; do
             IFS=$saved_ifs
+            # Checked right before painting, so a quit request never waits
+            # for a (slow, flashing) full refresh.
+            want_stop && break 2
             set -- $region
             if fetch_file "$SERVER/crop/$seq/$1/$2/$3/$4.png" "$TMP"; then
                 if [ "$kind" = full ]; then
                     # GC16 flash: all 16 grays, wipes ghosting.
                     "$FBINK" -q -f -W GC16 -g file="$TMP",x="$1",y="$2"
+                    draw_exit_button
                 else
                     # GL16 partial: 16 grays, no flash, ~0.3s.
                     "$FBINK" -q -W GL16 -g file="$TMP",x="$1",y="$2"
