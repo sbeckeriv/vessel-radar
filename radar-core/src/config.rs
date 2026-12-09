@@ -10,9 +10,16 @@ use serde::Deserialize;
 use crate::geo::{offset_to_latlon, GeoPoint};
 use crate::icon::ShipIcon;
 
-/// aisstream.io's WebSocket endpoint, shared by every client (firmware and
-/// simulator) so an endpoint change is a one-place edit.
-pub const AIS_STREAM_URI: &str = "wss://stream.aisstream.io/v0/stream";
+/// Default live feed: Open Waters AIS's aisstream-compatible endpoint
+/// (same subscription and JSON as aisstream.io, which shuts down on
+/// 2026-12-31). Free personal token: https://openwaters.io/ais/token/.
+/// Shared by every client (firmware and simulator) so an endpoint change
+/// is a one-place edit.
+pub const AIS_STREAM_URI: &str = "wss://ais.openwaters.io/v0/stream";
+
+/// The old aisstream.io endpoint, for `uri = ` if you still have a key
+/// there (until it shuts down).
+pub const AISSTREAM_IO_URI: &str = "wss://stream.aisstream.io/v0/stream";
 
 /// How long a downed AIS link waits between reconnect attempts. Long
 /// enough to be polite through a server-side outage, short enough that
@@ -67,14 +74,17 @@ pub enum SourceConfig {
     Replay(ReplayConfig),
 }
 
-/// `[source]` settings for `name = "aisstream"`.
+/// `[source]` settings for `name = "aisstream"` (the protocol: Open Waters
+/// AIS by default, aisstream.io, or a radar-server relay).
 #[derive(Debug, Clone, Deserialize)]
 pub struct AisStreamConfig {
-    /// Free key from https://aisstream.io. Not needed (any value works)
-    /// when `uri` points at a radar-server relay, which holds the real key.
+    /// Open Waters personal token (free, no account:
+    /// https://openwaters.io/ais/token/), or an aisstream.io key with
+    /// `uri` set to it. Not needed (any value works) when `uri` points at
+    /// a radar-server relay, which holds the real key.
     #[serde(default)]
     pub api_key: String,
-    /// Optional WebSocket endpoint overriding aisstream.io — e.g.
+    /// Optional WebSocket endpoint overriding Open Waters — e.g.
     /// `ws://unraid.local:8081/ais` to take the feed from a radar-server
     /// relay instead, so every display shares one aisstream connection.
     #[serde(default)]
@@ -82,7 +92,7 @@ pub struct AisStreamConfig {
 }
 
 impl AisStreamConfig {
-    /// The endpoint to connect to: the configured relay or aisstream.io.
+    /// The endpoint to connect to: the configured one or Open Waters.
     pub fn uri(&self) -> &str {
         self.uri.as_deref().unwrap_or(AIS_STREAM_URI)
     }
@@ -96,10 +106,14 @@ impl AisStreamConfig {
         }
     }
 
-    /// aisstream.io itself needs a key; a relay doesn't.
+    /// The public feed needs a key; a relay doesn't.
     pub fn validate_key(&self) -> Result<(), String> {
         if self.uri.is_none() && self.api_key.trim().is_empty() {
-            return Err("[source] aisstream needs api_key (or a relay uri)".to_string());
+            return Err(
+                "[source] needs api_key: a free Open Waters token from \
+                 https://openwaters.io/ais/token/ (or a relay uri)"
+                    .to_string(),
+            );
         }
         Ok(())
     }

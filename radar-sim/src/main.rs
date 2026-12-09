@@ -1,6 +1,6 @@
 //! Host-side preview: renders the same `radar_core::render::draw_frame` the
 //! firmware uses, in a desktop window, fed by whichever vessel-data source
-//! cfg.toml selects — the live aisstream.io feed or a replay file. This
+//! cfg.toml selects — the live AIS feed or a replay file. This
 //! lets us verify the whole pipeline (source, parsing, projection,
 //! rendering) before any hardware exists.
 //!

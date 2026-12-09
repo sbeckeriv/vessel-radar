@@ -9,7 +9,10 @@ serde_json = "1"
 toml = "0.8"
 embedded-graphics = "0.8"
 # Host-side live feed client (radar-sim, radar-server); off for the firmware.
-tungstenite = { version = "0.24", optional = true }
+# rustls with bundled roots so `wss://` always works (a binary may add
+# native-tls, which tungstenite then prefers).
+tungstenite = { version = "0.24", optional = true, features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 # Larger bitmap fonts for the 300ppi Kindle panel.
 profont = { version = "0.7", optional = true }
 
@@ -22,5 +25,6 @@ default = []
 # Build for a Kindle Paperwhite 3 (1072x1448 grayscale e-ink) instead of
 # the 240x240 round TFT. See theme.rs.
 kindle = ["dep:profont"]
-# The aisstream.io WebSocket client (`radar_core::aisstream`).
-aisstream = ["dep:tungstenite"]
+# The aisstream-protocol WebSocket client (`radar_core::aisstream`):
+# Open Waters AIS, aisstream.io, or a radar-server relay.
+aisstream = ["dep:tungstenite", "dep:rustls"]

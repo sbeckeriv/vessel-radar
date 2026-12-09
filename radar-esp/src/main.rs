@@ -1,5 +1,6 @@
 //! Vessel radar firmware: ESP32-C3 Super Mini + GC9A01 round display.
-//! Connects to WiFi, subscribes to aisstream.io for AIS traffic in the
+//! Connects to WiFi, subscribes to the live AIS feed (Open Waters AIS, in
+//! aisstream.io's protocol) for AIS traffic in the
 //! configured bounding box, and renders contacts using the same
 //! `radar_core::render::draw_frame` the host simulator uses. The BOOT
 //! button (GPIO9) cycles the display range, like the plane-radar original.
@@ -330,7 +331,7 @@ fn main() -> anyhow::Result<()> {
     // build.rs rejects non-aisstream sources at build time, so this match
     // is exhaustive in practice; it stays a match so a future on-device
     // source only needs a new arm.
-    // `uri` is aisstream.io, or a radar-server relay on the LAN (which
+    // `uri` is Open Waters AIS, or a radar-server relay on the LAN (which
     // ignores the subscription and streams the same JSON).
     let (uri, subscribe) = match &config.source {
         SourceConfig::AisStream(c) => (c.uri(), config.subscribe_json(&c.api_key).to_string()),

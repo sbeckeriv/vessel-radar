@@ -21,16 +21,21 @@ home_lon = -122.805
 
 # Vessel data source: `name` picks it, the rest of the table is that
 # source's own settings.
-#   name = "aisstream" — live AIS via aisstream.io's WebSocket feed;
-#                        api_key is a free key from https://aisstream.io
+#   name = "aisstream" — live AIS in aisstream.io's WebSocket protocol,
+#                        from Open Waters AIS by default. api_key is a
+#                        free personal token (no account, never expires):
+#                        https://openwaters.io/ais/token/
+#                        (aisstream.io itself shuts down 2026-12-31; set
+#                        uri = "wss://stream.aisstream.io/v0/stream" to
+#                        use an aisstream key until then)
 #   name = "replay"    — simulator only: play back a captured feed file
 #                        (one JSON message per line; dump_raw output works
 #                        as-is), `interval_ms` per message (default 100).
 #                        The firmware build rejects this source.
 [source]
 name = "aisstream"
-api_key = "your-api-key"
-# Or take the feed from radar-server on your LAN (one aisstream connection
+api_key = "your-open-waters-token"
+# Or take the feed from radar-server on your LAN (one feed connection
 # shared by every display; no key needed here):
 #uri = "ws://YOUR-UNRAID-IP:8091/ais"
 

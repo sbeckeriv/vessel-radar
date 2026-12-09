@@ -911,6 +911,7 @@ dependencies = [
  "embedded-graphics-simulator",
  "png 0.17.16",
  "profont",
+ "rustls",
  "serde",
  "serde_json",
  "toml",

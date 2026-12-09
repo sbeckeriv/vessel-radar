@@ -3,8 +3,9 @@
 A round-display AIS "radar" for tracking ships near a fixed location, built
 the same way as [ESP32-Plane-Radar](https://github.com/MatixYo/ESP32-Plane-Radar)
 but for boats instead of planes: ESP32-C3 Super Mini + GC9A01 1.28" round
-display, live data from [aisstream.io](https://aisstream.io) instead of
-adsb.fi.
+display, live data from [Open Waters AIS](https://openwaters.io/ais/)
+(aisstream.io's protocol; aisstream.io itself shuts down 2026-12-31)
+instead of adsb.fi.
 
 ## Layout
 
@@ -12,10 +13,10 @@ adsb.fi.
   projection math, radar/contact state, vessel-type-to-color classification,
   and the actual frame rendering (via `embedded-graphics`, so it runs
   identically on a desktop window or the real display).
-- **`radar-sim`** — host binary that connects to the *real* aisstream.io feed
+- **`radar-sim`** — host binary that connects to the *real* live AIS feed
   and renders into a desktop window (`embedded-graphics-simulator`). No
   hardware needed; useful for developing/checking the radar logic.
-- **`radar-esp`** — the actual firmware: WiFi, the aisstream.io WebSocket
+- **`radar-esp`** — the actual firmware: WiFi, the live AIS WebSocket
   client, and the GC9A01 display driver, running on an ESP32-C3.
 
 ## Display profiles
@@ -63,8 +64,9 @@ sweep steps) fail to compile.
 
 ## Server (Unraid)
 
-`radar-server` holds the one aisstream.io connection and feeds every
-display:
+`radar-server` holds the one live AIS connection (Open Waters AIS by
+default) and feeds every display. It redials if the feed goes quiet: no
+bytes for 90 s (dead link) or no AIS data for 10 minutes (stalled feed).
 
 - **Kindle** (container port 8080, host 8090 on Unraid): renders the Kindle
   profile and serves it as partial-refresh updates. `kindle/` holds the
@@ -86,7 +88,7 @@ display:
   files on the Kindle afterwards (`dot_clean /Volumes/Kindle`). Open
   `http://<server>:8090/` in a browser to see what the Kindle shows.
 - **ESP32 / anything else** (container 8081, host 8091): a WebSocket at `/ais` that streams
-  aisstream.io's exact JSON, starting with the latest message of each
+  the feed's exact JSON (aisstream.io's format), starting with the latest message of each
   type per vessel so names show up at once. Point a display at it with
   `[source] uri = "ws://<server>:8091/ais"` in cfg.toml (no API key needed
   on the device).
@@ -139,8 +141,9 @@ home_lon = -122.805
 # for earlier rim-dot warning of vessels beyond the widest zoom.
 #feed_radius_nm = 25
 
-# Vessel data source: "aisstream" streams live AIS (free key from
-# https://aisstream.io); "replay" (sim only) plays back a captured feed
+# Vessel data source: "aisstream" streams live AIS in aisstream.io's
+# protocol, from Open Waters AIS by default (free token, no account:
+# https://openwaters.io/ais/token/); "replay" (sim only) plays back a captured feed
 # file — path = "capture.jsonl", one JSON message per line.
 [source]
 name = "aisstream"

@@ -10,12 +10,12 @@
   <Registry>https://github.com/sbeckeriv/vessel-radar/pkgs/container/vessel-radar-server</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
-  <Overview>AIS vessel radar. Renders the Kindle Paperwhite e-ink display (port 8080, browser view at /) and relays the aisstream.io feed to the round ESP32 display (port 8081). One aisstream.io connection for every display.</Overview>
+  <Overview>AIS vessel radar. Renders the Kindle Paperwhite e-ink display (port 8080, browser view at /) and relays the live AIS feed (Open Waters AIS) to the round ESP32 display (port 8081). One feed connection for every display.</Overview>
   <Category>HomeAutomation: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <Config Name="Kindle / web port" Target="8080" Default="8090" Mode="tcp" Description="Kindle client and browser view (host 8080 is often taken on Unraid)" Type="Port" Display="always" Required="true">8090</Config>
   <Config Name="AIS relay port" Target="8081" Default="8091" Mode="tcp" Description="WebSocket for the ESP32: cfg.toml [source] uri = &quot;ws://UNRAID-IP:8091/ais&quot;" Type="Port" Display="always" Required="true">8091</Config>
-  <Config Name="aisstream.io API key" Target="AIS_API_KEY" Default="" Description="Free key from https://aisstream.io" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="AIS API key" Target="AIS_API_KEY" Default="" Description="Open Waters token, free and no account: https://openwaters.io/ais/token/" Type="Variable" Display="always" Required="true" Mask="true"></Config>
   <Config Name="Home latitude" Target="HOME_LAT" Default="48.275" Description="Radar center, decimal degrees" Type="Variable" Display="always" Required="true">48.275</Config>
   <Config Name="Home longitude" Target="HOME_LON" Default="-122.805" Description="Radar center, decimal degrees (west is negative)" Type="Variable" Display="always" Required="true">-122.805</Config>
   <Config Name="Time zone" Target="TZ" Default="America/Los_Angeles" Description="For the Kindle's refresh clock" Type="Variable" Display="always" Required="false">America/Los_Angeles</Config>

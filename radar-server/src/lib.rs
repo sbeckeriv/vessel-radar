@@ -1,11 +1,13 @@
 //! radar-server: one AIS feed, every display.
 //!
-//! - Holds the single aisstream.io connection (or plays a capture file).
+//! - Holds the single live AIS connection, Open Waters AIS by default (or
+//!   plays a capture file).
 //! - Renders the Kindle Paperwhite radar and serves it as partial-refresh
 //!   updates over HTTP (`http`), for `kindle/radar.sh` to paint, on an
 //!   e-ink-friendly schedule with night hours (`schedule`).
 //! - Relays the raw AIS messages over a WebSocket (`relay`) that looks like
-//!   aisstream.io, for the round ESP32 display and anything else.
+//!   the feed (aisstream.io's format), for the round ESP32 display and
+//!   anything else.
 
 pub mod frames;
 pub mod http;

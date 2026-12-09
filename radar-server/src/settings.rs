@@ -4,7 +4,7 @@
 //! | Variable | Meaning |
 //! |---|---|
 //! | `RADAR_CONFIG` | cfg.toml path (default `/config/cfg.toml`); optional |
-//! | `AIS_API_KEY` | aisstream.io key (overrides the file's) |
+//! | `AIS_API_KEY` | Open Waters token (overrides the file's) |
 //! | `HOME_LAT`, `HOME_LON` | radar center (override the file's) |
 //! | `MAX_RANGE_NM`, `ZOOM_LEVELS`, `FEED_RADIUS_NM` | as in cfg.toml |
 //! | `RANGE_INDEX` | which zoom level the Kindle shows (0 = tightest) |
@@ -39,6 +39,9 @@ use radar_core::config::SourceConfig;
 use radar_core::AppConfig;
 
 use crate::schedule::{NightHours, Schedule};
+
+const NEED_KEY: &str =
+    "set AIS_API_KEY: a free Open Waters token from https://openwaters.io/ais/token/";
 
 pub const DEFAULT_CONFIG_PATH: &str = "/config/cfg.toml";
 
@@ -114,9 +117,7 @@ pub fn resolve(
             let source = match (env("REPLAY_FILE"), env("AIS_API_KEY")) {
                 (Some(path), _) => format!("name = \"replay\"\npath = {path:?}\n"),
                 (None, Some(key)) => format!("name = \"aisstream\"\napi_key = {key:?}\n"),
-                (None, None) => {
-                    return Err("set AIS_API_KEY (free from https://aisstream.io)".into())
-                }
+                (None, None) => return Err(NEED_KEY.into()),
             };
             AppConfig::from_toml_str_host(&format!(
                 "home_lat = {lat}\nhome_lon = {lon}\n[source]\n{source}"
@@ -144,8 +145,7 @@ pub fn resolve(
         c.api_key = key;
     }
     if let SourceConfig::AisStream(c) = &config.source {
-        c.validate_key()
-            .map_err(|_| "set AIS_API_KEY (free from https://aisstream.io)".to_string())?;
+        c.validate_key().map_err(|_| NEED_KEY.to_string())?;
     }
 
     let port = |key: &str, default: u16| -> Result<u16, String> {
