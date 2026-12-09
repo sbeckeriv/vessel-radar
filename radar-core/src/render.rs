@@ -248,6 +248,42 @@ fn track_vector_len_px(sog_knots: f32) -> i32 {
     (px.round() as i32).max(TRACK_MIN_PX)
 }
 
+/// Dotted line through `points` (oldest first, the vessel last), evenly
+/// spaced across segments so the dots don't bunch at each report. Dots
+/// outside the radar circle are skipped.
+fn draw_trail<D>(target: &mut D, points: &[Point], inside_radius: i32) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    if points.len() < 2 {
+        return Ok(());
+    }
+    let style = PrimitiveStyle::with_fill(COLOR_TRAIL);
+    let limit = (inside_radius as i64) * (inside_radius as i64);
+    // Walk back from the vessel so the gap next to its icon is constant.
+    let mut carry = TRAIL_DOT_SPACING as f32; // first dot one spacing behind
+    for pair in points.windows(2).rev() {
+        let (a, b) = (pair[0], pair[1]);
+        let (dx, dy) = ((a.x - b.x) as f32, (a.y - b.y) as f32);
+        let len = (dx * dx + dy * dy).sqrt();
+        let mut t = carry;
+        while t <= len {
+            let p = Point::new(
+                b.x + (dx * t / len).round() as i32,
+                b.y + (dy * t / len).round() as i32,
+            );
+            if dist_sq(p, CENTER) <= limit {
+                Circle::with_center(p, TRAIL_DOT_RADIUS * 2 + 1)
+                    .into_styled(style)
+                    .draw(target)?;
+            }
+            t += TRAIL_DOT_SPACING as f32;
+        }
+        carry = t - len;
+    }
+    Ok(())
+}
+
 fn draw_track_vector<D>(
     target: &mut D,
     screen: Point,
@@ -563,6 +599,24 @@ where
     visible.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.mmsi.cmp(&b.2.mmsi)));
     rim.sort_by(|a, b| b.0.total_cmp(&a.0));
 
+    if TRAIL_POINTS > 0 {
+        let to_screen = |p| {
+            let (dx_km, dy_km, _) = offset_km(state.home, p);
+            Point::new(
+                CENTER_X + (dx_km * px_per_km).round() as i32,
+                CENTER_Y - (dy_km * px_per_km).round() as i32,
+            )
+        };
+        for (_, screen, contact, _) in &visible {
+            let points: Vec<Point> = contact
+                .trail
+                .iter()
+                .map(|(p, _)| to_screen(*p))
+                .chain(std::iter::once(*screen))
+                .collect();
+            draw_trail(target, &points, inside_radius)?;
+        }
+    }
     for (_, dx_km, dy_km, color) in &rim {
         let glow = if SWEEP_ARM {
             sweep_brightness(sweep_deg, bearing_deg(*dx_km, *dy_km) as f32)
@@ -1050,11 +1104,15 @@ where
     if let Some(status) = contact.nav_status_desc() {
         motion = format!("{motion}  {status}");
     }
-    let last = match (&contact.destination, contact.length_m) {
+    let mut last = match (&contact.destination, contact.length_m) {
         (Some(dest), _) => format!("-> {dest}"),
         (None, Some(len)) => format!("length {len}m"),
         (None, None) => format!("mmsi {}", contact.mmsi),
     };
+    // Radio callsign first: it's short and fixed, the destination isn't.
+    if let Some(cs) = &contact.callsign {
+        last = format!("{cs}  {last}");
+    }
     for text in [motion, last] {
         y += line_h;
         Text::new(&clip(&text, small_chars), Point::new(top_left.x, y), small).draw(target)?;
@@ -1280,6 +1338,41 @@ mod tests {
         assert_eq!(ClockTime::from_secs_of_day(13 * 3600 + 18 * 60 + 5).to_string(), fmt("13:18:05"));
         assert_eq!(ClockTime::from_secs_of_day(86_399).to_string(), fmt("23:59:59"));
         assert_eq!(ClockTime::from_secs_of_day(86_400).to_string(), fmt("00:00:00"));
+    }
+
+    #[test]
+    fn trails_draw_behind_moving_vessels_only_where_enabled() {
+        let mut state = RadarState::new(GeoPoint::new(48.275, -122.805));
+        for i in 0..6 {
+            state.apply_update(ContactUpdate {
+                mmsi: 366_000_009,
+                lat: Some(48.24 + 0.004 * i as f64),
+                lon: Some(-122.805),
+                ..Default::default()
+            });
+        }
+        let with = {
+            let mut e = Extent { min: Point::new(i32::MAX, i32::MAX), max: Point::new(i32::MIN, i32::MIN), drawn: 0 };
+            draw_frame(&mut e, &state, 0.0, LinkStatus::Up).unwrap();
+            e.drawn
+        };
+        let mut still = RadarState::new(GeoPoint::new(48.275, -122.805));
+        still.apply_update(ContactUpdate {
+            mmsi: 366_000_009,
+            lat: Some(48.26),
+            lon: Some(-122.805),
+            ..Default::default()
+        });
+        let without = {
+            let mut e = Extent { min: Point::new(i32::MAX, i32::MAX), max: Point::new(i32::MIN, i32::MIN), drawn: 0 };
+            draw_frame(&mut e, &still, 0.0, LinkStatus::Up).unwrap();
+            e.drawn
+        };
+        if TRAIL_POINTS > 0 {
+            assert!(with > without, "trail dots drawn ({with} vs {without})");
+        } else {
+            assert_eq!(with, without, "no trail on this profile");
+        }
     }
 
     #[test]

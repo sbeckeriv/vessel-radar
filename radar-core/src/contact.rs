@@ -1,6 +1,7 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::geo::GeoPoint;
+use crate::geo::{offset_km, GeoPoint};
 
 /// A tracked vessel, built up from whatever AIS messages have arrived for its
 /// MMSI so far. Fields are optional/defaulted because PositionReport and
@@ -41,7 +42,20 @@ pub struct Contact {
     /// When `position` was last updated (as opposed to `last_seen`, which
     /// any message refreshes) — the dead-reckoning clock.
     pub position_at: Instant,
+    /// Earlier reported positions, oldest first, for the trail drawn behind
+    /// the vessel (`theme::TRAIL_POINTS`; empty on profiles without
+    /// trails). See `record_position`.
+    pub trail: VecDeque<(GeoPoint, Instant)>,
 }
+
+/// A trail point only after the vessel has moved this far, so a moored
+/// boat's GPS jitter doesn't scribble.
+pub const TRAIL_MIN_STEP_KM: f64 = 0.05;
+/// Trail points older than this are dropped.
+pub const TRAIL_MAX_AGE: Duration = Duration::from_secs(20 * 60);
+/// A jump longer than this between reports is a glitch (or a long gap):
+/// start the trail over rather than draw a line across the chart.
+pub const TRAIL_MAX_JUMP_KM: f64 = 5.0;
 
 /// Don't dead-reckon further than this past the last position report: a
 /// vessel gone quiet freezes in place rather than ghost-sailing on stale
@@ -69,7 +83,41 @@ impl Contact {
             first_seen: Instant::now(),
             last_seen: Instant::now(),
             position_at: Instant::now(),
+            trail: VecDeque::new(),
         }
+    }
+
+    /// Store a newly reported position, moving the previous one onto the
+    /// trail when the vessel has really moved.
+    pub fn record_position(&mut self, new: GeoPoint, now: Instant) {
+        if crate::theme::TRAIL_POINTS > 0 {
+            if let Some(prev) = self.position {
+                let jump_km = offset_km(prev, new).2;
+                if jump_km > TRAIL_MAX_JUMP_KM {
+                    self.trail.clear();
+                } else {
+                    let last = self.trail.back().map(|(p, _)| *p).unwrap_or(prev);
+                    let moved_from_last = offset_km(last, new).2;
+                    if moved_from_last >= TRAIL_MIN_STEP_KM {
+                        if self.trail.back().map(|(p, _)| *p) != Some(prev) {
+                            self.trail.push_back((prev, self.position_at));
+                        }
+                        while self.trail.len() > crate::theme::TRAIL_POINTS {
+                            self.trail.pop_front();
+                        }
+                    }
+                }
+            }
+            while self
+                .trail
+                .front()
+                .is_some_and(|(_, at)| now.saturating_duration_since(*at) > TRAIL_MAX_AGE)
+            {
+                self.trail.pop_front();
+            }
+        }
+        self.position = Some(new);
+        self.position_at = now;
     }
 
     /// Where to plot this vessel *now*: the last reported position advanced
@@ -155,6 +203,60 @@ impl Contact {
 
 #[cfg(test)]
 mod tests {
+    use crate::theme::TRAIL_POINTS;
+
+    fn at(c: &mut Contact, lat: f64, lon: f64, t: Instant) {
+        c.record_position(GeoPoint::new(lat, lon), t);
+    }
+
+    /// ~111 m per 0.001 deg of latitude.
+    #[test]
+    fn trail_keeps_real_moves_and_ignores_jitter() {
+        let t0 = Instant::now();
+        let mut c = Contact::new(1);
+        at(&mut c, 48.000, -122.8, t0);
+        at(&mut c, 48.0001, -122.8, t0 + Duration::from_secs(10)); // 11 m: jitter
+        at(&mut c, 48.001, -122.8, t0 + Duration::from_secs(20)); // 111 m: a move
+        at(&mut c, 48.002, -122.8, t0 + Duration::from_secs(30));
+        if TRAIL_POINTS == 0 {
+            assert!(c.trail.is_empty(), "no trails on this profile");
+            return;
+        }
+        let lats: Vec<f64> = c.trail.iter().map(|(p, _)| p.lat).collect();
+        assert_eq!(lats, vec![48.0001, 48.001], "points the vessel moved on from");
+        assert_eq!(c.position.unwrap().lat, 48.002);
+    }
+
+    #[test]
+    fn trail_is_capped_and_ages_out() {
+        let t0 = Instant::now();
+        let mut c = Contact::new(1);
+        for i in 0..40 {
+            at(&mut c, 48.0 + 0.001 * i as f64, -122.8, t0 + Duration::from_secs(i * 10));
+        }
+        assert!(c.trail.len() <= TRAIL_POINTS);
+        if TRAIL_POINTS == 0 {
+            return;
+        }
+        assert_eq!(c.trail.len(), TRAIL_POINTS);
+        // Oldest first, newest just behind the vessel.
+        assert!(c.trail.iter().zip(c.trail.iter().skip(1)).all(|(a, b)| a.0.lat < b.0.lat));
+        // An hour later, one more report: everything old is gone.
+        at(&mut c, 48.05, -122.8, t0 + Duration::from_secs(3600));
+        assert!(c.trail.len() <= 1, "{:?}", c.trail.len());
+    }
+
+    #[test]
+    fn a_position_glitch_restarts_the_trail() {
+        let t0 = Instant::now();
+        let mut c = Contact::new(1);
+        at(&mut c, 48.000, -122.8, t0);
+        at(&mut c, 48.001, -122.8, t0 + Duration::from_secs(10));
+        at(&mut c, 48.002, -122.8, t0 + Duration::from_secs(20));
+        at(&mut c, 50.0, -122.8, t0 + Duration::from_secs(30)); // 220 km jump
+        assert!(c.trail.is_empty());
+        assert_eq!(c.position.unwrap().lat, 50.0);
+    }
     use super::*;
     use crate::geo::offset_km;
 

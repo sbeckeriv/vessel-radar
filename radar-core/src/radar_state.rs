@@ -122,8 +122,7 @@ impl RadarState {
         let mut outcome = UpdateOutcome::default();
         if let (Some(lat), Some(lon)) = (update.lat, update.lon) {
             outcome.appeared = contact.position.is_none();
-            contact.position = Some(GeoPoint::new(lat, lon));
-            contact.position_at = Instant::now();
+            contact.record_position(GeoPoint::new(lat, lon), Instant::now());
         }
         if update.ship_type.is_some() && contact.ship_type.is_none() {
             outcome.type_resolved = true;

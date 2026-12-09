@@ -120,6 +120,12 @@ mod profile {
     /// The round panel has no corners to put a clock in.
     pub const CLOCK_ENABLED: bool = false;
     pub const CLOCK_SECONDS: bool = true;
+    /// Past positions kept per vessel for its trail; 0 = no trails (the
+    /// 240px panel has no room, and the ESP32 no memory to spare).
+    pub const TRAIL_POINTS: usize = 0;
+    pub const COLOR_TRAIL: Rgb565 = COLOR_TRACK_VECTOR;
+    pub const TRAIL_DOT_SPACING: i32 = 6;
+    pub const TRAIL_DOT_RADIUS: u32 = 1;
 
     /// No room for a vessel info panel on the round display.
     pub const INFO_PANEL_ENABLED: bool = false;
@@ -204,6 +210,12 @@ mod profile {
     pub const CLOCK_ENABLED: bool = true;
     /// Also: the feed's "Ns ago" label counts in minutes ("<1m ago").
     pub const CLOCK_SECONDS: bool = false;
+    /// Dotted trail through each vessel's last reported positions (see
+    /// `contact::Contact::trail`): where it came from, at a glance.
+    pub const TRAIL_POINTS: usize = 12;
+    pub const COLOR_TRAIL: Rgb565 = Rgb565::new(12, 24, 12);
+    pub const TRAIL_DOT_SPACING: i32 = 14;
+    pub const TRAIL_DOT_RADIUS: u32 = 2;
 
     /// Vessel info panel in the strip below the radar: 2 columns x 2 rows
     /// of cards; the server decides how often it turns the page.
