@@ -599,7 +599,7 @@ where
     visible.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.mmsi.cmp(&b.2.mmsi)));
     rim.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    if TRAIL_POINTS > 0 {
+    if TRAIL_POINTS != 0 {
         let to_screen = |p| {
             let (dx_km, dy_km, _) = offset_km(state.home, p);
             Point::new(
@@ -1368,7 +1368,7 @@ mod tests {
             draw_frame(&mut e, &still, 0.0, LinkStatus::Up).unwrap();
             e.drawn
         };
-        if TRAIL_POINTS > 0 {
+        if TRAIL_POINTS != 0 {
             assert!(with > without, "trail dots drawn ({with} vs {without})");
         } else {
             assert_eq!(with, without, "no trail on this profile");

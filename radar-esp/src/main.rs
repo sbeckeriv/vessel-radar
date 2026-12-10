@@ -145,7 +145,15 @@ impl EspAisSource {
     /// `subscribe` is the ready-made subscription message — the source
     /// knows nothing about config.
     fn connect(uri: &str, subscribe: String) -> anyhow::Result<Self> {
+        // user:password@ in the address (a relay behind a password) goes
+        // out as a Basic auth header; the bare address is what we dial.
+        let target = radar_core::config::WsTarget::parse(uri);
+        let headers = target
+            .authorization
+            .as_ref()
+            .map(|auth| format!("Authorization: {auth}\r\n"));
         let ws_config = EspWebSocketClientConfig {
+            headers: headers.as_deref(),
             crt_bundle_attach: Some(esp_crt_bundle_attach),
             // Our JSON parsing runs inside the websocket task's event
             // callback; the 4KB default stack is too tight for serde_json.
@@ -167,7 +175,7 @@ impl EspAisSource {
         let (tx, rx) = mpsc::sync_channel(64);
         let shared_ws = shared.clone();
         let client = EspWebSocketClient::new(
-            uri,
+            &target.uri,
             &ws_config,
             Duration::from_secs(10),
             move |event| handle_ws_event(&tx, &shared_ws, event),
@@ -337,7 +345,10 @@ fn main() -> anyhow::Result<()> {
         SourceConfig::AisStream(c) => (c.uri(), config.subscribe_json(&c.api_key).to_string()),
         SourceConfig::Replay(_) => anyhow::bail!("replay source is host-only"),
     };
-    log::info!("ais: connecting to {uri}");
+    log::info!(
+        "ais: connecting to {}",
+        radar_core::config::WsTarget::redacted(&uri)
+    );
     let mut source = EspAisSource::connect(uri, subscribe)?;
 
     let mut ui = UiState::default();

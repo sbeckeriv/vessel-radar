@@ -116,10 +116,19 @@ impl AisStreamSource {
 // tungstenite::Error is big, but this returns once per connection.
 #[allow(clippy::result_large_err)]
 fn connect(uri: &str) -> Result<Socket, tungstenite::Error> {
-    let mut request = uri.into_client_request()?;
+    // user:password@ in the address becomes a Basic auth header (a relay
+    // behind a password); the request itself goes to the bare address.
+    let target = crate::config::WsTarget::parse(uri);
+    let mut request = target.uri.as_str().into_client_request()?;
     request
         .headers_mut()
         .insert("User-Agent", HeaderValue::from_static(USER_AGENT));
+    if let Some(auth) = &target.authorization {
+        request.headers_mut().insert(
+            "Authorization",
+            HeaderValue::from_str(auth).map_err(tungstenite::http::Error::from)?,
+        );
+    }
     let host = request
         .uri()
         .host()
@@ -359,6 +368,35 @@ mod tests {
         let ended = feed(&tx, &flags, NO_DATA).run(connect(&uri).unwrap(), "{}");
         assert!(matches!(ended, Ok(Ended::Closed) | Err(_)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn credentials_in_the_address_become_basic_auth() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut seen = (None, String::new());
+            #[allow(clippy::result_large_err)]
+            let ws = tungstenite::accept_hdr(
+                stream,
+                |req: &tungstenite::handshake::server::Request, resp| {
+                    seen = (
+                        req.headers()
+                            .get("Authorization")
+                            .map(|v| v.to_str().unwrap().to_string()),
+                        req.uri().to_string(),
+                    );
+                    Ok(resp)
+                },
+            );
+            drop(ws);
+            seen
+        });
+        let _ = connect(&format!("ws://radar:s3cret@127.0.0.1:{port}/ais"));
+        let (auth, path) = server.join().unwrap();
+        assert_eq!(auth.as_deref(), Some("Basic cmFkYXI6czNjcmV0"));
+        assert_eq!(path, "/ais");
     }
 
     #[test]

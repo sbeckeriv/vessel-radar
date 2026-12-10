@@ -90,7 +90,7 @@ impl Contact {
     /// Store a newly reported position, moving the previous one onto the
     /// trail when the vessel has really moved.
     pub fn record_position(&mut self, new: GeoPoint, now: Instant) {
-        if crate::theme::TRAIL_POINTS > 0 {
+        if crate::theme::TRAIL_POINTS != 0 {
             if let Some(prev) = self.position {
                 let jump_km = offset_km(prev, new).2;
                 if jump_km > TRAIL_MAX_JUMP_KM {
@@ -234,8 +234,8 @@ mod tests {
         for i in 0..40 {
             at(&mut c, 48.0 + 0.001 * i as f64, -122.8, t0 + Duration::from_secs(i * 10));
         }
-        assert!(c.trail.len() <= TRAIL_POINTS);
         if TRAIL_POINTS == 0 {
+            assert!(c.trail.is_empty());
             return;
         }
         assert_eq!(c.trail.len(), TRAIL_POINTS);

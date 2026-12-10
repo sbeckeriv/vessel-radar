@@ -119,6 +119,89 @@ impl AisStreamConfig {
     }
 }
 
+/// A WebSocket address split for connecting: the URL without any
+/// `user:password@`, and those credentials as an HTTP Basic
+/// `Authorization` header value. This is how a relay behind a password
+/// (e.g. an Nginx Proxy Manager access list) is reached:
+/// `uri = "wss://radar:secret@relay.example.com/ais"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WsTarget {
+    pub uri: String,
+    /// `Basic <base64(user:password)>`, when the URL had credentials.
+    pub authorization: Option<String>,
+}
+
+impl WsTarget {
+    pub fn parse(uri: &str) -> Self {
+        let Some((scheme, rest)) = uri.split_once("://") else {
+            return Self { uri: uri.to_string(), authorization: None };
+        };
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(authority_end);
+        match authority.rsplit_once('@') {
+            Some((userinfo, host)) => {
+                let (user, pass) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+                let credentials = format!("{}:{}", percent_decode(user), percent_decode(pass));
+                Self {
+                    uri: format!("{scheme}://{host}{path}"),
+                    authorization: Some(format!("Basic {}", base64(credentials.as_bytes()))),
+                }
+            }
+            None => Self { uri: uri.to_string(), authorization: None },
+        }
+    }
+
+    /// The address with any password masked, for logs.
+    pub fn redacted(uri: &str) -> String {
+        let t = Self::parse(uri);
+        match (t.authorization, uri.split_once("://")) {
+            (Some(_), Some((scheme, rest))) => {
+                let user = rest.split('@').next().unwrap_or("").split(':').next().unwrap_or("");
+                let host_path = &t.uri[scheme.len() + 3..];
+                format!("{scheme}://{user}:***@{host_path}")
+            }
+            _ => uri.to_string(),
+        }
+    }
+}
+
+/// `%40` style escapes, for passwords with special characters.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// `[source]` settings for `name = "replay"`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReplayConfig {
@@ -425,5 +508,43 @@ mod tests {
         assert!((mid_lat - cfg.home_lat).abs() < 1e-9);
         assert!((mid_lon - cfg.home_lon).abs() < 1e-9);
         assert!(sw[0].as_f64().unwrap() < ne[0].as_f64().unwrap());
+    }
+
+    #[test]
+    fn ws_target_splits_credentials_into_basic_auth() {
+        let t = WsTarget::parse("wss://radar:s3cret@mcboatface.example.com/ais");
+        assert_eq!(t.uri, "wss://mcboatface.example.com/ais");
+        // base64("radar:s3cret")
+        assert_eq!(t.authorization.as_deref(), Some("Basic cmFkYXI6czNjcmV0"));
+        assert_eq!(
+            WsTarget::redacted("wss://radar:s3cret@mcboatface.example.com/ais"),
+            "wss://radar:***@mcboatface.example.com/ais"
+        );
+    }
+
+    #[test]
+    fn ws_target_leaves_plain_uris_alone() {
+        for uri in ["wss://ais.openwaters.io/v0/stream", "ws://192.168.68.152:8091/ais", "ws://tower:8081"] {
+            let t = WsTarget::parse(uri);
+            assert_eq!((t.uri.as_str(), t.authorization), (uri, None));
+            assert_eq!(WsTarget::redacted(uri), uri);
+        }
+    }
+
+    #[test]
+    fn ws_target_decodes_escapes_and_odd_passwords() {
+        // "p@ss:w/rd" written as p%40ss%3Aw%2Frd; the last '@' ends the userinfo.
+        let t = WsTarget::parse("ws://me:p%40ss%3Aw%2Frd@host:8091/ais");
+        assert_eq!(t.uri, "ws://host:8091/ais");
+        assert_eq!(t.authorization.as_deref(), Some(format!("Basic {}", base64(b"me:p@ss:w/rd")).as_str()));
+        // No password at all.
+        assert_eq!(WsTarget::parse("ws://me@host/").authorization.as_deref(), Some("Basic bWU6"));
+    }
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        for (input, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(input.as_bytes()), want);
+        }
     }
 }

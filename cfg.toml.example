@@ -38,6 +38,10 @@ api_key = "your-open-waters-token"
 # Or take the feed from radar-server on your LAN (one feed connection
 # shared by every display; no key needed here):
 #uri = "ws://YOUR-UNRAID-IP:8091/ais"
+# ...or from anywhere, through a reverse proxy with a password (e.g. an
+# Nginx Proxy Manager access list): user:password@ goes in the address and
+# is sent as HTTP Basic auth (escape @ : / in the password as %40 %3A %2F):
+#uri = "wss://USER:PASSWORD@relay.example.com/ais"
 
 #[source]
 #name = "replay"
