@@ -17,6 +17,7 @@
 # environment.
 
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+echo "radar: starting ($(date))" >&2
 # The environment wins over radar.conf, which wins over the defaults.
 env_server=${SERVER-}
 env_servers=${SERVERS-}
@@ -256,7 +257,29 @@ have_cmd() { command -v "$1" >/dev/null 2>&1; }
 # system curl, and wget as the last resort.
 CURL_BIN=${CURL_BIN:-$DIR/bin/curl}
 CA_BUNDLE=${CA_BUNDLE:-$DIR/cacert.pem}
-if [ -x "$CURL_BIN" ] && "$CURL_BIN" -V >/dev/null 2>&1; then
+# Whether the bundled curl runs here, without ever hanging the start: it
+# gets 2 seconds to answer -V.
+curl_works() {
+    [ -x "$CURL_BIN" ] || return 1
+    "$CURL_BIN" -V > /tmp/vessel-radar.curl 2>&1 &
+    pid=$!
+    n=0
+    while kill -0 "$pid" 2>/dev/null; do
+        n=$((n + 1))
+        if [ "$n" -gt 20 ]; then
+            kill -9 "$pid" 2>/dev/null
+            echo "radar: $CURL_BIN does not answer; using the system tools" >&2
+            return 1
+        fi
+        sleep 0.1 2>/dev/null || usleep 100000 2>/dev/null || sleep 1
+    done
+    if wait "$pid"; then
+        return 0
+    fi
+    echo "radar: $CURL_BIN fails here: $(head -c 200 /tmp/vessel-radar.curl)" >&2
+    return 1
+}
+if curl_works; then
     CURL_USED=$CURL_BIN
     curl_get() { "$CURL_BIN" --cacert "$CA_BUNDLE" -fsS -m 5 "$@" 2>/dev/null; }
 elif have_cmd curl; then
