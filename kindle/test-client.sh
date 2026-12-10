@@ -24,11 +24,36 @@ STUB
 chmod +x "$work/fbink" "$work/lipc-set-prop" "$work/lipc-get-prop"
 : > "$work/lipc"
 
+# Fake charger/battery sysfs at 85%: the limiter should pause charging,
+# and charging must be back on after the client exits.
+mkdir -p "$work/charger" "$work/battery"
+echo 1 > "$work/charger/allow_charging"
+echo 85 > "$work/battery/capacity"
+
+# A documents folder with Kindle debug bundles among real books.
+docs="$work/documents"
+mkdir -p "$docs/Dec_09_15.22.23_2026.sdr" "$docs/Mastering Rust_5WGI.sdr" \
+    "$docs/KPPMainAppV2_5630_002-juno_16020101_muscat_wario-409747_crash_Dec_08_15.11.11_2026.sdr"
+touch "$docs/Dec_09_15.22.23_2026.tgz" "$docs/Dec_09_15.22.23_2026.txt" \
+    "$docs/KPPMainAppV2_5630_002-juno_16020101_muscat_wario-409747_crash_Dec_08_15.11.11_2026.tgz" \
+    "$docs/KPPMainAppV2_5630_002-juno_16020101_muscat_wario-409747_crash_Dec_08_15.11.11_2026.txt" \
+    "$docs/Mastering Rust_5WGI.azw" "$docs/My Clippings.txt" "$docs/Vessel Radar.sh" \
+    "$docs/Notes from Dec_09_2026.txt"
+
 PATH="$work:$PATH" FBINK_LOG="$work/painted" LIPC_LOG="$work/lipc" FBINK="$work/fbink" \
-    SERVER="$SERVER" MAX_UPDATES=8 KEEP_FRAMEWORK=1 TMP="$work/r.png" PIDFILE="$work/pid" \
-    timeout 60 sh "$here/extensions/vessel-radar/bin/radar.sh"
+    CHARGER="$work/charger" BATTERY="$work/battery" CHARGE_CHECK_SECS=1 \
+    DOCS="$docs" SERVER="$SERVER" MAX_UPDATES=8 KEEP_FRAMEWORK=1 TMP="$work/r.png" PIDFILE="$work/pid" \
+    timeout 60 sh "$here/extensions/vessel-radar/bin/radar.sh" 2> "$work/stderr"
+cat "$work/stderr" >&2
 
 cat "$work/painted"
+left=$(cd "$docs" && ls | sort | tr '\n' '|')
+[ "$left" = "Mastering Rust_5WGI.azw|Mastering Rust_5WGI.sdr|My Clippings.txt|Notes from Dec_09_2026.txt|Vessel Radar.sh|" ] ||
+    { echo "FAIL: documents cleanup left: $left"; exit 1; }
+echo "ok: debug bundles removed, books kept"
+grep -q "battery 85%, charging paused" "$work/stderr" || { echo "FAIL: charging not paused at 85%"; exit 1; }
+[ "$(cat "$work/charger/allow_charging")" = 1 ] || { echo "FAIL: charging left off after exit"; exit 1; }
+echo "ok: charging paused at 85%, restored on exit"
 full=$(grep -c -- '-f -W GC16' "$work/painted" || true)
 partial=$(grep -c -- '-W GL16' "$work/painted" || true)
 grep -q 'file=.*,x=0,y=0' "$work/painted" || { echo "FAIL: full frame not at 0,0"; exit 1; }

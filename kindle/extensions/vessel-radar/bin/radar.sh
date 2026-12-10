@@ -47,6 +47,15 @@ fi
 FBINK=${env_fbink:-${FBINK:-fbink}}
 TMP=${TMP:-/tmp/vessel-radar.png}
 PIDFILE=${PIDFILE:-/tmp/vessel-radar.pid}
+# The Kindle's documents folder, where it drops debug bundles.
+DOCS=${DOCS:-/mnt/us/documents}
+# Keep the battery between these percentages while the radar runs, so it
+# doesn't sit at 100% on the charger for months: charging stops at the
+# second, restarts at the first. CHARGE_LIMIT=off leaves charging alone.
+CHARGE_LIMIT=${CHARGE_LIMIT:-40 80}
+CHARGER=${CHARGER:-/sys/devices/system/wario_charger/wario_charger0}
+BATTERY=${BATTERY:-/sys/class/power_supply/max77696-battery}
+CHARGE_CHECK_SECS=${CHARGE_CHECK_SECS:-60}
 # Tap anywhere to step the front light through these levels (0-24).
 LIGHT_LEVELS=${LIGHT_LEVELS:-0 6 12 18 24}
 # Tap inside this box to quit: "x y width height" in screen pixels. The
@@ -238,13 +247,73 @@ start_ui() {
     start lab126_gui >/dev/null 2>&1 || start framework >/dev/null 2>&1
 }
 
+# Stopping the Kindle UI (to take over the screen) makes it log the reader
+# app as crashed and save a ~3.5 MB debug bundle into documents, one per
+# launch: Dec_09_15.22.23_2026.{tgz,txt} (+ the .sdr folder the library
+# adds) and KPPMainAppV2_..._crash_....{tgz,txt}. Delete those, matched by
+# the Kindle's own naming, never anything else.
+DUMP_STAMP='[A-Z][a-z][a-z]_[0-3][0-9]_[0-2][0-9].[0-5][0-9].[0-5][0-9]_20[0-9][0-9]'
+clean_debug_bundles() {
+    n=0
+    for prefix in "" "KPPMainAppV2_*_crash_"; do
+        for ext in tgz txt sdr; do
+            for f in "$DOCS"/$prefix$DUMP_STAMP.$ext; do
+                [ -e "$f" ] || continue
+                rm -rf "$f" && n=$((n + 1))
+            done
+        done
+    done
+    [ "$n" -gt 0 ] && echo "radar: removed $n Kindle debug bundle file(s) from documents" >&2
+    return 0
+}
+
+# Charge limiter (PW3's charger driver: allow_charging 0 stops charging
+# with the cable in, and powerd leaves it alone). Decides from the battery
+# level with hysteresis, and re-applies every check in case something
+# (a replug) flipped it back.
+charge_limit_ok() {
+    [ "$CHARGE_LIMIT" != off ] && [ -w "$CHARGER/allow_charging" ] && [ -r "$BATTERY/capacity" ]
+}
+
+charge_loop() {
+    # shellcheck disable=SC2086
+    set -- $CHARGE_LIMIT
+    low=$1 high=$2
+    want=1
+    while :; do
+        level=$(cat "$BATTERY/capacity" 2>/dev/null)
+        if [ -n "$level" ]; then
+            if [ "$level" -ge "$high" ]; then
+                want=0
+            elif [ "$level" -le "$low" ]; then
+                want=1
+            fi
+            if [ "$(cat "$CHARGER/allow_charging" 2>/dev/null)" != "$want" ]; then
+                echo "$want" > "$CHARGER/allow_charging" &&
+                    echo "radar: battery $level%, charging $( [ "$want" = 1 ] && echo on || echo paused)" >&2
+            fi
+        fi
+        sleep "$CHARGE_CHECK_SECS"
+    done
+}
+
+# Never leave the Kindle unable to charge once the radar is gone.
+charge_restore() {
+    [ "$CHARGE_LIMIT" != off ] && [ -w "$CHARGER/allow_charging" ] &&
+        [ "$(cat "$CHARGER/allow_charging" 2>/dev/null)" != 1 ] &&
+        echo 1 > "$CHARGER/allow_charging" && echo "radar: charging back on" >&2
+    return 0
+}
+
 cleanup() {
     for pid in $INPUT_PIDS; do kill "$pid" 2>/dev/null; done
+    charge_restore
     # The readers' blocked dd processes (a level below the loops) too.
     if have_cmd pkill; then
         for dev in $TOUCH_DEV $KEY_DEVS; do pkill -f "dd if=$dev " 2>/dev/null; done
     fi
     rm -f "$PIDFILE" "$TMP" "$STOPFILE"
+    clean_debug_bundles
     if [ "$KEEP_FRAMEWORK" = 0 ]; then
         have_cmd lipc-set-prop && lipc-set-prop com.lab126.powerd preventScreenSaver 0
         start_ui
@@ -272,6 +341,15 @@ if [ "$KEEP_FRAMEWORK" = 0 ]; then
     # Give the UI a moment to let go of the screen, then start clean.
     sleep 2
     "$FBINK" -q -c -f
+fi
+clean_debug_bundles
+# This launch's bundle is written some seconds after the UI stops.
+(sleep 60 && clean_debug_bundles) &
+INPUT_PIDS="$INPUT_PIDS $!"
+if charge_limit_ok; then
+    charge_loop &
+    INPUT_PIDS="$INPUT_PIDS $!"
+    echo "radar: charge limit $(echo $CHARGE_LIMIT | tr ' ' -)%" >&2
 fi
 
 devices=$(list_input_devs)
