@@ -248,9 +248,26 @@ draw_exit_button() {
     "$FBINK" -q -S 3 -x 1 -y 1 "[X]" 2>/dev/null
 }
 
-fetch_text() { curl -fsS -m 5 "$1" 2>/dev/null || wget -q -T 5 -O - "$1"; }
-fetch_file() { curl -fsS -m 5 -o "$2" "$1" 2>/dev/null || wget -q -T 5 -O "$2" "$1"; }
 have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# HTTP: the bundled static curl (bin/curl + cacert.pem, see
+# kindle/build-curl.sh) when it's there and runs, since the Kindle's own
+# wget can't do the TLS that Cloudflare wants (it gets reset). Otherwise a
+# system curl, and wget as the last resort.
+CURL_BIN=${CURL_BIN:-$DIR/bin/curl}
+CA_BUNDLE=${CA_BUNDLE:-$DIR/cacert.pem}
+if [ -x "$CURL_BIN" ] && "$CURL_BIN" -V >/dev/null 2>&1; then
+    CURL_USED=$CURL_BIN
+    curl_get() { "$CURL_BIN" --cacert "$CA_BUNDLE" -fsS -m 5 "$@" 2>/dev/null; }
+elif have_cmd curl; then
+    CURL_USED=curl
+    curl_get() { curl -fsS -m 5 "$@" 2>/dev/null; }
+else
+    CURL_USED=""
+    curl_get() { return 1; }
+fi
+fetch_text() { curl_get "$1" || wget -q -T 5 -O - "$1"; }
+fetch_file() { curl_get -o "$2" "$1" || wget -q -T 5 -O "$2" "$1"; }
 
 # The Kindle UI's upstart job: `lab126_gui` on current firmware (5.x
 # later releases), `framework` on older ones.
@@ -349,6 +366,7 @@ echo "$SERVER" > "$SERVER_FILE"
 INPUT_PIDS=""
 echo $$ > "$PIDFILE"
 echo "radar: server $SERVER${SERVER_COUNT:+ (of: $SERVERS)}" >&2
+echo "radar: http via ${CURL_USED:-wget}" >&2
 trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT
 

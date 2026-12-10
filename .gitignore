@@ -3,3 +3,7 @@
 cfg.toml
 # Local Claude Code permissions (machine-specific)
 .claude/settings.local.json
+
+# Built by kindle/build-curl.sh (static ARM binary + CA bundle)
+/kindle/extensions/vessel-radar/bin/curl
+/kindle/extensions/vessel-radar/cacert.pem
