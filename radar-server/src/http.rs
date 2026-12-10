@@ -105,18 +105,28 @@ impl App {
     }
 
     /// A tap at (x, y) on the Kindle: on the radar, open the detail page of
-    /// the vessel there ("detail <mmsi>") or say "miss" (the Kindle then
-    /// steps its light instead); on a detail page, go back ("radar").
+    /// the vessel there, or of the one on the info panel card there
+    /// ("detail <mmsi>"), or say "miss" (the Kindle then steps its light
+    /// instead); on a detail page, go back ("radar").
     pub fn tap(&self, x: i32, y: i32) -> String {
         let mut view = self.view.lock().unwrap();
         if view.detail.take().is_some() {
             view.gen += 1;
             return "radar\n".into();
         }
+        let at = Point::new(x, y);
         let hit = {
             let hub = self.hub.lock().unwrap();
-            radar_core::render::contact_at(&hub.state, Point::new(x, y), TAP_RADIUS)
-        };
+            radar_core::render::contact_at(&hub.state, at, TAP_RADIUS)
+        }
+        .or_else(|| {
+            // A card in the panel, as drawn on the frame on screen.
+            let slot = radar_core::render::info_card_slot(at)?;
+            let frame = self.cache.lock().unwrap().latest()?;
+            let mmsi = *frame.cards.get(slot)?;
+            // Only if it's still being tracked.
+            self.hub.lock().unwrap().state.contact(mmsi).map(|c| c.mmsi)
+        });
         match hit {
             Some(mmsi) => {
                 view.detail = Some((mmsi, Instant::now()));
@@ -459,6 +469,26 @@ mod tests {
         let back = app.update_within(Some(detail), Duration::from_millis(400));
         assert_eq!(head(&back)[2], "full");
         assert_eq!(app.current_view().0, None);
+    }
+
+    #[test]
+    fn tapping_a_card_in_the_panel_opens_that_vessel() {
+        let app = app(noon);
+        add_vessel(&app, 366_000_050, 48.28, -122.80); // nearest: slot 0
+        add_vessel(&app, 366_000_051, 48.32, -122.80); // slot 1
+        app.update(None); // the frame on screen, with its cards
+        let top = radar_core::theme::INFO_PANEL_TOP;
+        let card_h = radar_core::theme::INFO_CARD_H;
+        assert_eq!(app.tap(100, top + 20), "detail 366000050\n");
+        assert_eq!(app.tap(5, 5), "radar\n");
+        assert_eq!(
+            app.tap(400, top + card_h + 40),
+            "detail 366000051\n",
+            "second card"
+        );
+        assert_eq!(app.tap(5, 5), "radar\n");
+        app.update(None);
+        assert_eq!(app.tap(800, top + 20), "miss\n", "an empty card");
     }
 
     #[test]

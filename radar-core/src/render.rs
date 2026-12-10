@@ -1078,6 +1078,34 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// Positioned contacts, nearest first (MMSI tie-break for a stable order).
+/// The vessels on info panel page `page`, in card-slot order (slot `i` is
+/// column `i / INFO_ROWS`, row `i % INFO_ROWS`, as `draw_info_panel` lays
+/// them out). Empty without a panel.
+pub fn info_page_mmsis(state: &RadarState, page: u64) -> Vec<u32> {
+    if !INFO_PANEL_ENABLED {
+        return Vec::new();
+    }
+    let list = contacts_nearest_first(state);
+    let (slice, _, _) = info_page(list.len(), page);
+    list[slice].iter().map(|e| e.3.mmsi).collect()
+}
+
+/// The info panel card slot under `at`, if any (see `info_page_mmsis`).
+pub fn info_card_slot(at: Point) -> Option<usize> {
+    if !INFO_PANEL_ENABLED {
+        return None;
+    }
+    let bottom = INFO_PANEL_TOP + INFO_ROWS as i32 * INFO_CARD_H;
+    if at.x < 0 || at.x >= WIDTH || at.y < INFO_PANEL_TOP || at.y >= bottom {
+        return None;
+    }
+    let col = (at.x / (WIDTH / INFO_COLUMNS as i32)) as usize;
+    let row = ((at.y - INFO_PANEL_TOP) / INFO_CARD_H) as usize;
+    #[allow(clippy::unnecessary_min_or_max)] // one column on some profiles
+    let col = col.min(INFO_COLUMNS - 1);
+    Some(col * INFO_ROWS + row)
+}
+
 fn contacts_nearest_first(state: &RadarState) -> Vec<(f64, f64, f64, &Contact)> {
     let mut list: Vec<_> = state
         .contacts()
@@ -1439,6 +1467,33 @@ mod tests {
         assert_eq!(contact_at(&state, p1 + Point::new(10, -10), 40), Some(1), "near enough");
         assert_eq!(contact_at(&state, at(48.25, -122.85), 40), Some(2));
         assert_eq!(contact_at(&state, CENTER + Point::new(0, GRID_OUTER_RADIUS - 5), 40), None, "empty water");
+    }
+
+    #[test]
+    fn card_slots_follow_the_panel_layout() {
+        if !INFO_PANEL_ENABLED {
+            assert_eq!(info_card_slot(Point::new(10, 10)), None);
+            assert!(info_page_mmsis(&RadarState::new(GeoPoint::new(48.2, -122.8)), 0).is_empty());
+            return;
+        }
+        let top = INFO_PANEL_TOP;
+        let col_w = WIDTH / INFO_COLUMNS as i32;
+        assert_eq!(info_card_slot(Point::new(10, top + 5)), Some(0));
+        assert_eq!(info_card_slot(Point::new(10, top + INFO_CARD_H + 5)), Some(1), "column-major");
+        assert_eq!(info_card_slot(Point::new(col_w + 10, top + 5)), Some(INFO_ROWS));
+        assert_eq!(info_card_slot(Point::new(10, top - 1)), None, "radar area");
+        assert_eq!(info_card_slot(Point::new(10, top + INFO_ROWS as i32 * INFO_CARD_H)), None, "footer");
+
+        let mut state = RadarState::new(GeoPoint::new(48.275, -122.805));
+        for (i, mmsi) in [11u32, 12, 13, 14, 15].iter().enumerate() {
+            state.apply_update(ContactUpdate {
+                mmsi: *mmsi,
+                lat: Some(48.275 + 0.01 * (i + 1) as f64),
+                lon: Some(-122.805),
+                ..Default::default()
+            });
+        }
+        assert_eq!(info_page_mmsis(&state, 0)[..INFO_PER_PAGE.min(4)], [11, 12, 13, 14][..INFO_PER_PAGE.min(4)], "nearest first");
     }
 
     #[test]

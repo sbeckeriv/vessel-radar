@@ -80,8 +80,9 @@ bytes for 90 s (dead link) or no AIS data for 10 minutes (stalled feed).
   variables (`UPDATE_SECS`, `FULL_REFRESH_MIN`, `PAGE_SECS`, `NIGHT_HOURS`,
   `NIGHT_LIGHT`, `NIGHT_REFRESH_MIN`). Night hours use the container's
   `TZ`.
-- **Tap a vessel** on the Kindle for its full detail page (type, speed,
-  destination, length, callsign); any tap, or a minute, goes back. A tap on
+- **Tap a vessel**, on the radar or its card in the bottom panel, for its
+  full detail page (type, speed, destination, length, callsign); any tap,
+  or a minute, goes back. A tap on
   open water still steps the front light.
 - **Tides and sunset** in the radar's bottom-left corner: the next two
   high/low tides from NOAA's predictions for `tide_station` (default

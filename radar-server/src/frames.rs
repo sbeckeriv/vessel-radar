@@ -33,6 +33,9 @@ pub struct GrayFrame {
     /// opens or closes a vessel's detail page bumps it, so frames from the
     /// other view are redrawn rather than diffed against.
     pub gen: u64,
+    /// The vessels on the info panel's cards, in slot order
+    /// (`render::info_page_mmsis`): what a tap on a card means.
+    pub cards: Vec<u32>,
     pub pixels: Vec<u8>,
 }
 
@@ -95,6 +98,10 @@ pub struct Extras<'a> {
 /// profile has no sweep arm, so the angle passed is irrelevant.
 pub fn render(hub: &Hub, seq: u64, page: u64, clock: ClockTime, extras: &Extras) -> GrayFrame {
     let mut canvas = Canvas(vec![Rgb565::BLACK; (WIDTH * HEIGHT) as usize]);
+    let cards = match extras.detail {
+        Some(_) => Vec::new(),
+        None => render::info_page_mmsis(&hub.state, page),
+    };
     match extras.detail {
         Some(mmsi) => {
             render::draw_detail_frame(&mut canvas, &hub.state, Some(mmsi), None).unwrap();
@@ -110,6 +117,7 @@ pub fn render(hub: &Hub, seq: u64, page: u64, clock: ClockTime, extras: &Extras)
     GrayFrame {
         seq,
         gen: extras.gen,
+        cards,
         pixels: canvas
             .0
             .iter()
@@ -211,6 +219,11 @@ impl FrameCache {
         self.frames.iter().find(|f| f.seq == seq).cloned()
     }
 
+    /// The newest frame: what the Kindle is showing (or about to).
+    pub fn latest(&self) -> Option<Arc<GrayFrame>> {
+        self.frames.iter().max_by_key(|f| (f.gen, f.seq)).cloned()
+    }
+
     pub fn insert(&mut self, frame: GrayFrame) -> Arc<GrayFrame> {
         let frame = Arc::new(frame);
         self.frames.retain(|f| f.seq != frame.seq);
@@ -230,6 +243,7 @@ mod tests {
         GrayFrame {
             seq: 0,
             gen: 0,
+            cards: vec![],
             pixels: vec![0xFF; (WIDTH * HEIGHT) as usize],
         }
     }
@@ -314,6 +328,7 @@ mod tests {
         let frame = GrayFrame {
             seq: 1,
             gen: 0,
+            cards: vec![],
             pixels,
         };
         let rect = Rectangle::new(Point::new(20, 10), Size::new(3, 2));
@@ -351,6 +366,7 @@ mod tests {
             cache.insert(GrayFrame {
                 seq,
                 gen: 0,
+                cards: vec![],
                 pixels: vec![],
             });
         }
