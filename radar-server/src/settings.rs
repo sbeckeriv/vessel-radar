@@ -25,6 +25,9 @@
 //! night = "22:00-07:00"     # local time (TZ); omit for no night mode
 //! night_light = 0           # front light 0-24 at night
 //! night_refresh_min = 30    # full refresh interval at night
+//! tide_station = "9447951"  # NOAA station for the corner ("" = no corner)
+//! tide_label = "SUNSET BEACH"
+//! snapshot = true           # fill the radar from Open Waters at startup
 //! ```
 //!
 //! Without a config file, `HOME_LAT`, `HOME_LON` and either `AIS_API_KEY`
@@ -51,6 +54,12 @@ pub struct Options {
     pub relay_addr: SocketAddr,
     pub range_index: Option<usize>,
     pub schedule: Schedule,
+    /// Open Waters REST snapshot to fill the radar from (live sources only);
+    /// `None` = off.
+    pub snapshot_url: Option<String>,
+    /// NOAA tide station and the label shown over its tides in the
+    /// Kindle's corner; `None` = no corner.
+    pub tides: Option<(String, String)>,
 }
 
 /// The `[display]` section; every key optional.
@@ -63,6 +72,9 @@ struct DisplaySection {
     night: Option<String>,
     night_light: Option<u8>,
     night_refresh_min: Option<f64>,
+    tide_station: Option<String>,
+    tide_label: Option<String>,
+    snapshot: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -189,11 +201,32 @@ pub fn resolve(
     }
     schedule.validate()?;
 
+    let live = matches!(config.source, SourceConfig::AisStream(_));
+    let snapshot_url = match env("SNAPSHOT_URL") {
+        Some(v) if v == "off" => None,
+        Some(v) => Some(v),
+        None if live && display.snapshot != Some(false) => {
+            Some(crate::snapshot::SNAPSHOT_URL.to_string())
+        }
+        None => None,
+    };
+    let station = env("TIDE_STATION")
+        .or(display.tide_station)
+        .unwrap_or_else(|| crate::almanac::DEFAULT_STATION.to_string());
+    let tides = (!station.trim().is_empty() && station != "off").then(|| {
+        let label = display
+            .tide_label
+            .unwrap_or_else(|| crate::almanac::DEFAULT_LABEL.to_string());
+        (station.trim().to_string(), label)
+    });
+
     let options = Options {
         http_addr: SocketAddr::from(([0, 0, 0, 0], port("HTTP_PORT", 8080)?)),
         relay_addr: SocketAddr::from(([0, 0, 0, 0], port("RELAY_PORT", 8081)?)),
         range_index: int("RANGE_INDEX")?.map(|i| i as usize),
         schedule,
+        snapshot_url,
+        tides,
     };
     Ok((config, options))
 }
@@ -303,6 +336,34 @@ mod tests {
         );
         assert_eq!(opts.schedule.night_light, 0);
         assert_eq!(opts.schedule.update, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn snapshot_and_tides_default_on_for_a_live_feed() {
+        let live =
+            "home_lat = 1.0\nhome_lon = 2.0\n[source]\nname = \"aisstream\"\napi_key = \"k\"\n";
+        let (_, opts) = resolve(Some(live), &env(&[])).unwrap();
+        assert_eq!(
+            opts.snapshot_url.as_deref(),
+            Some(crate::snapshot::SNAPSHOT_URL)
+        );
+        assert_eq!(opts.tides, Some(("9447951".into(), "SUNSET BEACH".into())));
+
+        let off = format!("{live}[display]\nsnapshot = false\ntide_station = \"\"\n");
+        let (_, opts) = resolve(Some(&off), &env(&[])).unwrap();
+        assert_eq!((opts.snapshot_url, opts.tides), (None, None));
+
+        let other =
+            format!("{live}[display]\ntide_station = \"9447130\"\ntide_label = \"SEATTLE\"\n");
+        let (_, opts) = resolve(Some(&other), &env(&[("SNAPSHOT_URL", "off")])).unwrap();
+        assert_eq!(opts.tides, Some(("9447130".into(), "SEATTLE".into())));
+        assert_eq!(opts.snapshot_url, None);
+
+        let (_, replay) = resolve(Some(BASE), &env(&[])).unwrap();
+        assert_eq!(
+            replay.snapshot_url, None,
+            "no snapshot when replaying a capture"
+        );
     }
 
     #[test]

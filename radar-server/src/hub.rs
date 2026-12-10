@@ -19,6 +19,8 @@ const CLIENT_BACKLOG: usize = 512;
 pub struct Hub {
     pub state: RadarState,
     pub link: LinkStatus,
+    /// Tides (and the label) for the Kindle's corner.
+    pub almanac: crate::almanac::Almanac,
     /// Latest raw message per (MMSI, MessageType).
     catchup: BTreeMap<(u32, String), Arc<str>>,
     clients: Vec<SyncSender<Arc<str>>>,
@@ -36,6 +38,7 @@ impl Hub {
         Self {
             state,
             link: LinkStatus::Connecting,
+            almanac: Default::default(),
             catchup: BTreeMap::new(),
             clients: Vec::new(),
         }

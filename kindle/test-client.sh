@@ -42,7 +42,7 @@ touch "$docs/Dec_09_15.22.23_2026.tgz" "$docs/Dec_09_15.22.23_2026.txt" \
 
 PATH="$work:$PATH" FBINK_LOG="$work/painted" LIPC_LOG="$work/lipc" FBINK="$work/fbink" \
     CHARGER="$work/charger" BATTERY="$work/battery" CHARGE_CHECK_SECS=1 \
-    DOCS="$docs" SERVER="$SERVER" MAX_UPDATES=8 KEEP_FRAMEWORK=1 TMP="$work/r.png" PIDFILE="$work/pid" \
+    DOCS="$docs" SERVER_FILE="$work/server" SERVER="$SERVER" MAX_UPDATES=8 KEEP_FRAMEWORK=1 TMP="$work/r.png" PIDFILE="$work/pid" \
     timeout 60 sh "$here/extensions/vessel-radar/bin/radar.sh" 2> "$work/stderr"
 cat "$work/stderr" >&2
 

@@ -71,6 +71,10 @@ password = "your-wifi-password"
 #night = "22:00-07:00"     # server's local time (TZ); unset = no night mode
 #night_light = 0           # Kindle front light (0-24) during night hours
 #night_refresh_min = 30    # at night: only a full refresh this often
+#tide_station = "9447951"  # NOAA tide station for the bottom-left corner
+#                          # (Sunset Beach, Whidbey Island); "" = no corner
+#tide_label = "SUNSET BEACH"
+#snapshot = true           # fill the radar from Open Waters at startup
 
 # Optional: draw specific vessels (matched by AIS name, case-insensitive)
 # with a specific icon instead of their automatic one. Icon names:

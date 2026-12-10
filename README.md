@@ -80,6 +80,19 @@ bytes for 90 s (dead link) or no AIS data for 10 minutes (stalled feed).
   variables (`UPDATE_SECS`, `FULL_REFRESH_MIN`, `PAGE_SECS`, `NIGHT_HOURS`,
   `NIGHT_LIGHT`, `NIGHT_REFRESH_MIN`). Night hours use the container's
   `TZ`.
+- **Tap a vessel** on the Kindle for its full detail page (type, speed,
+  destination, length, callsign); any tap, or a minute, goes back. A tap on
+  open water still steps the front light.
+- **Tides and sunset** in the radar's bottom-left corner: the next two
+  high/low tides from NOAA's predictions for `tide_station` (default
+  9447951, Sunset Beach, Whidbey Island) and the next sunset or sunrise,
+  computed from the radar's position.
+- **Startup fill**: at startup and every 10 minutes the server asks Open
+  Waters' REST snapshot for everything heard in the feed area in the last
+  30 minutes, so the radar isn't empty after a restart and vessels have
+  names and types straight away. Positions keep their real age and never
+  replace a newer live one. Moored and anchored vessels (under 1 kn) stay on
+  the radar for 30 minutes between reports, moving ones 5.
   Install on a WinterBreak-jailbroken Kindle: copy
   `kindle/extensions/vessel-radar` to `extensions/vessel-radar` on the
   Kindle, set `SERVER=` in its `radar.conf`, and copy

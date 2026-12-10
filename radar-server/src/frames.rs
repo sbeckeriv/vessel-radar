@@ -29,6 +29,10 @@ pub fn full_screen() -> Rectangle {
 /// One rendered frame in panel grays, row-major `WIDTH * HEIGHT`.
 pub struct GrayFrame {
     pub seq: u64,
+    /// The view generation it was drawn for (`http::View`): a tap that
+    /// opens or closes a vessel's detail page bumps it, so frames from the
+    /// other view are redrawn rather than diffed against.
+    pub gen: u64,
     pub pixels: Vec<u8>,
 }
 
@@ -78,16 +82,34 @@ fn gray_lut() -> &'static [u8] {
     })
 }
 
+/// What a frame shows besides the radar itself.
+pub struct Extras<'a> {
+    /// A vessel's detail page instead of the radar (a tap on it).
+    pub detail: Option<u32>,
+    /// Bottom-left corner text (tides, sunset).
+    pub corner: &'a [String],
+    pub gen: u64,
+}
+
 /// Draw frame `seq` exactly as the Kindle will show it. The Kindle
 /// profile has no sweep arm, so the angle passed is irrelevant.
-pub fn render(hub: &Hub, seq: u64, page: u64, clock: ClockTime) -> GrayFrame {
+pub fn render(hub: &Hub, seq: u64, page: u64, clock: ClockTime, extras: &Extras) -> GrayFrame {
     let mut canvas = Canvas(vec![Rgb565::BLACK; (WIDTH * HEIGHT) as usize]);
-    render::draw_frame(&mut canvas, &hub.state, 0.0, hub.link).unwrap();
-    render::draw_info_panel(&mut canvas, &hub.state, page).unwrap();
+    match extras.detail {
+        Some(mmsi) => {
+            render::draw_detail_frame(&mut canvas, &hub.state, Some(mmsi), None).unwrap();
+        }
+        None => {
+            render::draw_frame(&mut canvas, &hub.state, 0.0, hub.link).unwrap();
+            render::draw_info_panel(&mut canvas, &hub.state, page).unwrap();
+            render::draw_corner_lines(&mut canvas, extras.corner).unwrap();
+        }
+    }
     render::draw_clock(&mut canvas, clock).unwrap();
     let lut = gray_lut();
     GrayFrame {
         seq,
+        gen: extras.gen,
         pixels: canvas
             .0
             .iter()
@@ -207,6 +229,7 @@ mod tests {
     fn blank() -> GrayFrame {
         GrayFrame {
             seq: 0,
+            gen: 0,
             pixels: vec![0xFF; (WIDTH * HEIGHT) as usize],
         }
     }
@@ -288,7 +311,11 @@ mod tests {
     fn crop_is_a_png_of_the_requested_pixels() {
         let mut pixels = vec![0u8; (WIDTH * HEIGHT) as usize];
         pixels[(10 * WIDTH + 20) as usize] = 0xFF;
-        let frame = GrayFrame { seq: 1, pixels };
+        let frame = GrayFrame {
+            seq: 1,
+            gen: 0,
+            pixels,
+        };
         let rect = Rectangle::new(Point::new(20, 10), Size::new(3, 2));
         let png_bytes = crop_png(&frame, &rect);
 
@@ -323,6 +350,7 @@ mod tests {
         for seq in 0..20 {
             cache.insert(GrayFrame {
                 seq,
+                gen: 0,
                 pixels: vec![],
             });
         }

@@ -19,3 +19,4 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ctrlc = { version = "3", features = ["termination"] }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }

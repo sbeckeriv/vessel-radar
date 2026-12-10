@@ -31,6 +31,9 @@ fn start() -> radar_server::Running {
                 full_refresh: Duration::from_secs(60),
                 ..Default::default()
             },
+            // No network in tests.
+            snapshot_url: None,
+            tides: None,
         },
     )
     .unwrap();
@@ -159,6 +162,20 @@ fn stale_crops_are_gone_and_bad_requests_are_rejected() {
     let (status, body) = get(addr, "/frame.png");
     assert_eq!(status, 200);
     assert_eq!(png_size(&body), (W, H));
+}
+
+#[test]
+fn taps_over_http() {
+    let running = start();
+    let addr = running.http_addr;
+    let (status, body) = get(addr, "/tap?x=536&y=1060");
+    assert_eq!(status, 200);
+    assert!(
+        ["miss\n", "radar\n"].contains(&String::from_utf8_lossy(&body).as_ref())
+            || body.starts_with(b"detail ")
+    );
+    assert_eq!(get(addr, "/tap?x=1").0, 400, "needs both coordinates");
+    assert_eq!(get(addr, "/tap?x=a&y=2").0, 400);
 }
 
 #[test]

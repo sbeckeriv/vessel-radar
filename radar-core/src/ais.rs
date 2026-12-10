@@ -36,6 +36,11 @@ pub struct ContactUpdate {
     /// True when this update came from a SAR *aircraft* report — the AIS
     /// type code (51) alone can't tell a helicopter from a rescue boat.
     pub aircraft: bool,
+    /// How long ago this was heard, when it isn't live: a snapshot from
+    /// a REST API. Its position then only replaces an older one, and the
+    /// contact's clocks are backdated so it ages and dead-reckons from the
+    /// real report time. `None` = just now.
+    pub heard_secs_ago: Option<u32>,
 }
 
 fn get_f64(v: &Value, key: &str) -> Option<f64> {

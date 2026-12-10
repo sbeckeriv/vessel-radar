@@ -9,7 +9,7 @@ use embedded_graphics::{
     pixelcolor::Rgb565,
     prelude::*,
     primitives::{Circle, Line, PrimitiveStyle, Rectangle, Triangle},
-    text::{Alignment, Text},
+    text::{Alignment, Baseline, Text},
 };
 
 use crate::contact::Contact;
@@ -548,6 +548,58 @@ pub fn sweep_dirty_rect(prev_deg: f32, next_deg: f32) -> Rectangle {
 /// or strip-based renderers would shear the arm across strips. `link` is
 /// the source's current health (see `LinkStatus`), driving the feed-health
 /// label.
+/// Screen point for an offset from home, at `px_per_km`.
+fn project(dx_km: f64, dy_km: f64, px_per_km: f64) -> Point {
+    Point::new(
+        CENTER_X + (dx_km * px_per_km).round() as i32,
+        CENTER_Y - (dy_km * px_per_km).round() as i32,
+    )
+}
+
+/// The vessel drawn nearest `at` on the radar (as `draw_frame` places it),
+/// if one is within `max_px`: what a tap on the screen meant.
+pub fn contact_at(state: &RadarState, at: Point, max_px: i32) -> Option<u32> {
+    let px_per_km = GRID_OUTER_RADIUS as f64 / state.current_range().outer_km as f64;
+    let inside = (GRID_OUTER_RADIUS - SHIP_INSIDE_RING_INSET_PX) as i64;
+    state
+        .contacts()
+        .filter_map(|c| {
+            let (dx, dy, _) = offset_km(state.home, c.plot_position()?);
+            let p = project(dx, dy, px_per_km);
+            (dist_sq(p, CENTER) <= inside * inside).then(|| (dist_sq(p, at), c.mmsi))
+        })
+        .filter(|(d, _)| *d <= (max_px as i64) * (max_px as i64))
+        .min()
+        .map(|(_, mmsi)| mmsi)
+}
+
+/// A few short lines of text in the bottom-left corner of the radar area,
+/// outside the circle (tides and sunset on the Kindle). Profiles without
+/// room for them (`CORNER_LINES == 0`) draw nothing.
+pub fn draw_corner_lines<D>(target: &mut D, lines: &[String]) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    if CORNER_LINES == 0 {
+        return Ok(());
+    }
+    let style = MonoTextStyle::new(FONT_SMALL, COLOR_LABEL);
+    let line_h = FONT_SMALL.character_size.height as i32 + text_px(2);
+    #[allow(clippy::unnecessary_min_or_max)] // CORNER_LINES is 0 on some profiles
+    let n = lines.len().min(CORNER_LINES) as i32;
+    let bottom = INFO_PANEL_TOP - text_px(4);
+    for (i, line) in lines.iter().take(CORNER_LINES).enumerate() {
+        Text::with_baseline(
+            line,
+            Point::new(text_px(4), bottom - (n - i as i32) * line_h),
+            style,
+            Baseline::Top,
+        )
+        .draw(target)?;
+    }
+    Ok(())
+}
+
 pub fn draw_frame<D>(
     target: &mut D,
     state: &RadarState,
@@ -582,10 +634,7 @@ where
             continue;
         };
         let (dx_km, dy_km, dist_km) = offset_km(state.home, position);
-        let screen = Point::new(
-            CENTER_X + (dx_km * px_per_km).round() as i32,
-            CENTER_Y - (dy_km * px_per_km).round() as i32,
-        );
+        let screen = project(dx_km, dy_km, px_per_km);
         if dist_sq(screen, CENTER) <= (inside_radius as i64) * (inside_radius as i64) {
             visible.push((dist_km, screen, contact, state.icon_for(contact)));
         } else if dist_km > 0.01 {
@@ -859,13 +908,13 @@ where
     )
     .draw(target)?;
 
-    let small = MonoTextStyle::new(FONT_SMALL, COLOR_LABEL);
-    let dim = MonoTextStyle::new(FONT_SMALL, COLOR_GRID);
+    let small = MonoTextStyle::new(DETAIL_FONT, COLOR_LABEL);
+    let dim = MonoTextStyle::new(DETAIL_FONT, COLOR_GRID);
     let mut y = text_px(92);
     let line = |target: &mut D, y: &mut i32, text: &str, style| -> Result<(), D::Error> {
         Text::with_alignment(text, Point::new(CENTER_X, *y), style, Alignment::Center)
             .draw(target)?;
-        *y += text_px(14);
+        *y += DETAIL_LINE_STEP;
         Ok(())
     };
 
@@ -1373,6 +1422,23 @@ mod tests {
         } else {
             assert_eq!(with, without, "no trail on this profile");
         }
+    }
+
+    #[test]
+    fn a_tap_finds_the_vessel_drawn_there() {
+        let mut state = RadarState::new(GeoPoint::new(48.275, -122.805));
+        state.apply_update(ContactUpdate { mmsi: 1, lat: Some(48.30), lon: Some(-122.78), ..Default::default() });
+        state.apply_update(ContactUpdate { mmsi: 2, lat: Some(48.25), lon: Some(-122.85), ..Default::default() });
+        let px_per_km = GRID_OUTER_RADIUS as f64 / state.current_range().outer_km as f64;
+        let at = |lat, lon| {
+            let (dx, dy, _) = offset_km(state.home, GeoPoint::new(lat, lon));
+            project(dx, dy, px_per_km)
+        };
+        let p1 = at(48.30, -122.78);
+        assert_eq!(contact_at(&state, p1, 40), Some(1));
+        assert_eq!(contact_at(&state, p1 + Point::new(10, -10), 40), Some(1), "near enough");
+        assert_eq!(contact_at(&state, at(48.25, -122.85), 40), Some(2));
+        assert_eq!(contact_at(&state, CENTER + Point::new(0, GRID_OUTER_RADIUS - 5), 40), None, "empty water");
     }
 
     #[test]

@@ -87,6 +87,16 @@ impl Contact {
         }
     }
 
+    /// How long without a report before this contact is dropped: longer
+    /// for a vessel that isn't moving (see `radar_state`).
+    pub fn timeout(&self) -> Duration {
+        if self.sog_knots < crate::radar_state::STATIONARY_KNOTS {
+            crate::radar_state::STATIONARY_TIMEOUT
+        } else {
+            crate::radar_state::CONTACT_TIMEOUT
+        }
+    }
+
     /// Store a newly reported position, moving the previous one onto the
     /// trail when the vessel has really moved.
     pub fn record_position(&mut self, new: GeoPoint, now: Instant) {

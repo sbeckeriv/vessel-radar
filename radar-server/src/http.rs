@@ -46,7 +46,27 @@ pub struct App {
     pub epoch: Instant,
     pub clock: fn() -> ClockTime,
     pub schedule: Schedule,
+    /// Radar or a vessel's detail page (`/tap`).
+    pub view: Mutex<View>,
+    /// Local time for the tides/sunset corner.
+    pub now: fn() -> chrono::DateTime<chrono::FixedOffset>,
 }
+
+/// Which screen the Kindle shows. `gen` changes whenever it switches, so
+/// frames of the other screen are redrawn, and the switch gets a full
+/// (flashing) refresh rather than a giant partial one.
+#[derive(Debug, Default)]
+pub struct View {
+    pub detail: Option<(u32, Instant)>,
+    pub gen: u64,
+}
+
+/// A detail page goes back to the radar on its own after this.
+pub const DETAIL_FOR: Duration = Duration::from_secs(60);
+
+/// How near a tap must land to a vessel's icon to pick it (pixels): about
+/// a fingertip on the Paperwhite's 300 dpi screen.
+pub const TAP_RADIUS: i32 = 70;
 
 /// Longest an `/update` request is held open. Under the Kindle's 5s
 /// fetch timeout, so a quiet radar answers `none` rather than timing out.
@@ -57,28 +77,80 @@ impl App {
         (self.epoch.elapsed().as_secs_f64() / self.schedule.update.as_secs_f64()) as u64
     }
 
-    /// Sleep until tick `tick + 1` begins, but not past `deadline`.
-    fn sleep_past(&self, tick: u64, deadline: Instant) {
+    /// Sleep until tick `tick + 1` begins, but not past `deadline`, and
+    /// not past a tap switching the view.
+    fn sleep_past(&self, tick: u64, deadline: Instant, gen: u64) {
         let next = self.epoch + self.schedule.update.mul_f64((tick + 1) as f64);
         let until = next.min(deadline);
-        let now = Instant::now();
-        if until > now {
-            thread::sleep(until - now);
+        while Instant::now() < until {
+            if self.current_view().1 != gen {
+                return;
+            }
+            thread::sleep((until - Instant::now()).min(Duration::from_millis(200)));
+        }
+    }
+
+    /// The vessel whose detail page is up (if any) and the view generation;
+    /// an expired detail page closes here.
+    pub fn current_view(&self) -> (Option<u32>, u64) {
+        let mut view = self.view.lock().unwrap();
+        if view
+            .detail
+            .is_some_and(|(_, at)| at.elapsed() >= DETAIL_FOR)
+        {
+            view.detail = None;
+            view.gen += 1;
+        }
+        (view.detail.map(|(m, _)| m), view.gen)
+    }
+
+    /// A tap at (x, y) on the Kindle: on the radar, open the detail page of
+    /// the vessel there ("detail <mmsi>") or say "miss" (the Kindle then
+    /// steps its light instead); on a detail page, go back ("radar").
+    pub fn tap(&self, x: i32, y: i32) -> String {
+        let mut view = self.view.lock().unwrap();
+        if view.detail.take().is_some() {
+            view.gen += 1;
+            return "radar\n".into();
+        }
+        let hit = {
+            let hub = self.hub.lock().unwrap();
+            radar_core::render::contact_at(&hub.state, Point::new(x, y), TAP_RADIUS)
+        };
+        match hit {
+            Some(mmsi) => {
+                view.detail = Some((mmsi, Instant::now()));
+                view.gen += 1;
+                format!("detail {mmsi}\n")
+            }
+            None => "miss\n".into(),
         }
     }
 
     /// Frame `seq`, rendering it if it isn't cached yet.
     pub fn frame(&self, seq: u64) -> Arc<GrayFrame> {
-        if let Some(f) = self.cache.lock().unwrap().get(seq) {
+        let (detail, gen) = self.current_view();
+        if let Some(f) = self.cache.lock().unwrap().get(seq).filter(|f| f.gen == gen) {
             return f;
         }
         let rendered = {
             let hub = self.hub.lock().unwrap();
-            frames::render(&hub, seq, self.schedule.page(seq), (self.clock)())
+            let corner = crate::almanac::corner_lines(
+                &hub.almanac,
+                hub.state.home.lat,
+                hub.state.home.lon,
+                (self.now)(),
+            );
+            let extras = frames::Extras {
+                detail,
+                corner: &corner,
+                gen,
+            };
+            frames::render(&hub, seq, self.schedule.page(seq), (self.clock)(), &extras)
         };
         let mut cache = self.cache.lock().unwrap();
         // Another request may have rendered it meanwhile; keep the first.
-        match cache.get(seq) {
+        match cache.get(seq).filter(|f| f.gen == gen) {
             Some(f) => f,
             None => cache.insert(rendered),
         }
@@ -96,9 +168,18 @@ impl App {
             let now = self.current_tick();
             let clock = (self.clock)();
             let light = self.schedule.light(clock);
-            let decision = self
-                .schedule
-                .decide(have, now, self.schedule.is_night(clock));
+            let gen = self.current_view().1;
+            // The screen switched (radar <-> detail) since `have` was drawn:
+            // repaint it all, with a flash, even at night.
+            let switched = have
+                .and_then(|h| self.cache.lock().unwrap().get(h))
+                .is_some_and(|f| f.gen != gen);
+            let decision = if switched {
+                Decision::Full
+            } else {
+                self.schedule
+                    .decide(have, now, self.schedule.is_night(clock))
+            };
             let answer = match decision {
                 Decision::Full => Some(("full", vec![frames::full_screen()])),
                 Decision::Nothing => None,
@@ -128,7 +209,7 @@ impl App {
                 // `have` is Some here: None always decides Full.
                 return Self::reply(have.unwrap_or(now), "none", &[], light);
             }
-            self.sleep_past(now, deadline);
+            self.sleep_past(now, deadline, gen);
         }
     }
 
@@ -212,6 +293,12 @@ pub fn handle(app: &App, request: Request) {
                 Some(frame) => png(frames::crop_png(&frame, &rect)),
                 None => text(410, format!("frame {seq} is gone; ask /update again\n")),
             }
+        }
+    } else if path == "/tap" {
+        let coord = |k| query_param(&url, k).and_then(|v| v.parse::<i32>().ok());
+        match (coord("x"), coord("y")) {
+            (Some(x), Some(y)) => text(200, app.tap(x, y)),
+            _ => text(400, "need x and y\n".into()),
         }
     } else if path == "/frame.png" {
         let frame = app.frame(app.current_tick());
@@ -301,6 +388,8 @@ mod tests {
                 night_light: 3,
                 ..Default::default()
             },
+            view: Mutex::default(),
+            now: || chrono::Local::now().fixed_offset(),
         }
     }
 
@@ -315,6 +404,108 @@ mod tests {
 
     fn seq_of(body: &str) -> u64 {
         head(body)[1].parse().unwrap()
+    }
+
+    fn add_vessel(app: &App, mmsi: u32, lat: f64, lon: f64) {
+        app.hub.lock().unwrap().state.apply_update(ContactUpdate {
+            mmsi,
+            lat: Some(lat),
+            lon: Some(lon),
+            name: Some("TAPME".into()),
+            ..Default::default()
+        });
+    }
+
+    /// Where vessel `mmsi` is drawn: search the screen for the hit.
+    fn screen_of(app: &App, mmsi: u32) -> (i32, i32) {
+        let hub = app.hub.lock().unwrap();
+        for y in (0..1080).step_by(4) {
+            for x in (0..1072).step_by(4) {
+                if radar_core::render::contact_at(&hub.state, Point::new(x, y), 2) == Some(mmsi) {
+                    return (x, y);
+                }
+            }
+        }
+        panic!("vessel {mmsi} not on screen");
+    }
+
+    #[test]
+    fn tapping_a_vessel_opens_its_page_and_tapping_again_closes_it() {
+        let app = app(noon);
+        add_vessel(&app, 366_000_042, 48.30, -122.78);
+        let have = seq_of(&app.update(None));
+        let radar_frame = app.cache.lock().unwrap().get(have).unwrap();
+        let (x, y) = screen_of(&app, 366_000_042);
+
+        assert_eq!(
+            app.tap(x + 20, y - 15),
+            "detail 366000042\n",
+            "a near miss still counts"
+        );
+        let body = app.update_within(Some(have), Duration::from_millis(400));
+        assert_eq!(head(&body)[2], "full", "switching screens flashes: {body}");
+        let detail = seq_of(&body);
+        assert_eq!(app.current_view().0, Some(366_000_042));
+
+        // Other view: a different picture, even for the same seq.
+        let detail_frame = app.frame(detail);
+        assert!(radar_frame.gen != detail_frame.gen);
+        assert!(
+            radar_frame.pixels != detail_frame.pixels,
+            "detail page drawn"
+        );
+
+        assert_eq!(app.tap(5, 5), "radar\n", "any tap goes back");
+        let back = app.update_within(Some(detail), Duration::from_millis(400));
+        assert_eq!(head(&back)[2], "full");
+        assert_eq!(app.current_view().0, None);
+    }
+
+    #[test]
+    fn a_tap_on_empty_water_is_a_miss() {
+        let app = app(noon);
+        add_vessel(&app, 366_000_043, 48.30, -122.78);
+        assert_eq!(app.tap(536, 1030), "miss\n");
+        assert_eq!(app.current_view(), (None, 0), "nothing switched");
+    }
+
+    #[test]
+    fn a_detail_page_closes_by_itself() {
+        let app = app(noon);
+        add_vessel(&app, 366_000_044, 48.30, -122.78);
+        {
+            let mut v = app.view.lock().unwrap();
+            v.detail = Some((
+                366_000_044,
+                Instant::now() - DETAIL_FOR - Duration::from_secs(1),
+            ));
+            v.gen = 5;
+        }
+        assert_eq!(app.current_view(), (None, 6));
+    }
+
+    #[test]
+    fn a_tap_wakes_a_waiting_kindle() {
+        let app = Arc::new(app(noon));
+        add_vessel(&app, 366_000_045, 48.30, -122.78);
+        let have = seq_of(&app.update(None));
+        let (x, y) = screen_of(&app, 366_000_045);
+        let waiter = {
+            let app = app.clone();
+            thread::spawn(move || {
+                let t = Instant::now();
+                let body = app.update_within(Some(have), Duration::from_secs(3));
+                (body, t.elapsed())
+            })
+        };
+        thread::sleep(Duration::from_millis(150));
+        app.tap(x, y);
+        let (body, waited) = waiter.join().unwrap();
+        assert_eq!(head(&body)[2], "full");
+        assert!(
+            waited < Duration::from_secs(1),
+            "answered at the tap, not the timeout ({waited:?})"
+        );
     }
 
     #[test]

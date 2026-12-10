@@ -11,8 +11,9 @@
 #
 # Start it from the "Vessel Radar" scriptlet in the library (or KUAL on
 # older jailbreaks). Quit by tapping the [X] in the top-left corner or
-# pressing the power button: the Kindle UI comes back. Tap anywhere else to
-# step the front light. Settings: radar.conf next to this folder's bin/, or
+# pressing the power button: the Kindle UI comes back. Tap a vessel for its
+# detail page (any tap, or a minute, goes back); tap open water to step the
+# front light. Settings: radar.conf next to this folder's bin/, or
 # environment.
 
 DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +37,7 @@ next_server() {
     [ "$SERVER_COUNT" -le 1 ] && return 0
     server_index=$((server_index % SERVER_COUNT + 1))
     SERVER=$(echo $SERVERS | cut -d' ' -f"$server_index")
+    echo "$SERVER" > "$SERVER_FILE"
     echo "radar: trying $SERVER" >&2
     [ "$server_index" = 1 ]
 }
@@ -67,6 +69,9 @@ KEY_DEVS=${KEY_DEVS:-}
 # Bytes per input event: 16 on 32-bit Kindles (PW3), 24 with 64-bit time.
 EVENT_SIZE=${EVENT_SIZE:-16}
 STOPFILE=${STOPFILE:-/tmp/vessel-radar.stop}
+# The address in use, for the touch reader (a background process) to send
+# taps to after the main loop has switched servers.
+SERVER_FILE=${SERVER_FILE:-/tmp/vessel-radar.server}
 # Testing aid: stop after this many updates (0 = run forever).
 MAX_UPDATES=${MAX_UPDATES:-0}
 # Leave the Kindle UI running (testing / debugging).
@@ -195,8 +200,11 @@ in_exit_zone() {
         [ "$TAP_Y" -ge "$2" ] && [ "$TAP_Y" -lt $(($2 + $4)) ]
 }
 
+# A tap: [X] quits; on a vessel, the server opens its detail page (and any
+# tap there goes back to the radar); anywhere else steps the front light.
 touch_loop() {
     while xy=$(read_touch_xy "$1"); do
+        answer=""
         if [ -n "$xy" ]; then
             # shellcheck disable=SC2086
             set -- "$1" $xy
@@ -207,7 +215,16 @@ touch_loop() {
                 request_stop "[X] tapped"
                 return
             fi
+            server=$(cat "$SERVER_FILE" 2>/dev/null)
+            answer=$(fetch_text "${server:-$SERVER}/tap?x=$TAP_X&y=$TAP_Y" | head -n 1)
+            [ -n "$answer" ] && echo "radar: tap -> $answer" >&2
         fi
+        case "$answer" in
+            detail* | radar*)
+                sleep 1
+                continue
+                ;;
+        esac
         if have_cmd lipc-set-prop; then
             level=$(next_light_level "$(light_get)")
             light_set "$level"
@@ -312,7 +329,7 @@ cleanup() {
     if have_cmd pkill; then
         for dev in $TOUCH_DEV $KEY_DEVS; do pkill -f "dd if=$dev " 2>/dev/null; done
     fi
-    rm -f "$PIDFILE" "$TMP" "$STOPFILE"
+    rm -f "$PIDFILE" "$TMP" "$STOPFILE" "$SERVER_FILE"
     clean_debug_bundles
     if [ "$KEEP_FRAMEWORK" = 0 ]; then
         have_cmd lipc-set-prop && lipc-set-prop com.lab126.powerd preventScreenSaver 0
@@ -328,6 +345,7 @@ fi
 NL='
 '
 rm -f "$STOPFILE"
+echo "$SERVER" > "$SERVER_FILE"
 INPUT_PIDS=""
 echo $$ > "$PIDFILE"
 echo "radar: server $SERVER${SERVER_COUNT:+ (of: $SERVERS)}" >&2

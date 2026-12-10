@@ -13,6 +13,13 @@ use crate::range::{RangeCycle, RangePreset};
 /// vessel has left range or gone dark, not just a slow update cycle.
 pub const CONTACT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// A vessel that isn't moving (moored, anchored) reports only every few
+/// minutes, and aggregated feeds thin that further: keep it this long.
+pub const STATIONARY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Below this speed a contact counts as stationary for expiry.
+pub const STATIONARY_KNOTS: f32 = 1.0;
+
 /// Hard cap on tracked contacts. The subscription box bounds traffic in
 /// practice, but a generous `feed_radius_nm` near a busy port could
 /// otherwise grow the map without limit — on the ESP32-C3 that's a slow
@@ -114,22 +121,36 @@ impl RadarState {
         if self.contacts.len() >= MAX_CONTACTS && !self.contacts.contains_key(&update.mmsi) {
             self.evict_one();
         }
+        let is_new = !self.contacts.contains_key(&update.mmsi);
         let contact = self
             .contacts
             .entry(update.mmsi)
             .or_insert_with(|| Contact::new(update.mmsi));
 
+        let now = Instant::now();
+        let heard_at = update
+            .heard_secs_ago
+            .and_then(|s| now.checked_sub(Duration::from_secs(s.into())))
+            .unwrap_or(now);
         let mut outcome = UpdateOutcome::default();
-        if let (Some(lat), Some(lon)) = (update.lat, update.lon) {
+        // A snapshot's older position must not replace a newer live one
+        // (nor its speed and course, which belong with it).
+        let fresher = contact.position.is_none() || heard_at >= contact.position_at;
+        if let (Some(lat), Some(lon), true) = (update.lat, update.lon, fresher) {
             outcome.appeared = contact.position.is_none();
-            contact.record_position(GeoPoint::new(lat, lon), Instant::now());
+            contact.record_position(GeoPoint::new(lat, lon), heard_at);
         }
+        let (sog, cog) = if fresher {
+            (update.sog_knots, update.cog_deg)
+        } else {
+            (None, None)
+        };
         if update.ship_type.is_some() && contact.ship_type.is_none() {
             outcome.type_resolved = true;
         }
         merge_opt(&mut contact.name, update.name);
-        merge(&mut contact.sog_knots, update.sog_knots);
-        merge(&mut contact.cog_deg, update.cog_deg);
+        merge(&mut contact.sog_knots, sog);
+        merge(&mut contact.cog_deg, cog);
         merge_opt(&mut contact.true_heading_deg, update.true_heading_deg);
         merge_opt(&mut contact.ship_type, update.ship_type);
         merge_opt(&mut contact.length_m, update.length_m);
@@ -138,8 +159,13 @@ impl RadarState {
         merge_opt(&mut contact.callsign, update.callsign);
         // Sticky: once an aircraft, always an aircraft.
         contact.aircraft |= update.aircraft;
-        contact.last_seen = Instant::now();
-        self.last_feed_update = Some(contact.last_seen);
+        // Backdated for snapshots, but never moved backwards.
+        if is_new || contact.last_seen < heard_at || update.heard_secs_ago.is_none() {
+            contact.last_seen = heard_at;
+        }
+        if update.heard_secs_ago.is_none() {
+            self.last_feed_update = Some(contact.last_seen);
+        }
         outcome
     }
 
@@ -177,7 +203,7 @@ impl RadarState {
     /// once per render tick.
     pub fn prune_stale(&mut self) {
         self.contacts
-            .retain(|_, c| c.last_seen.elapsed() < CONTACT_TIMEOUT);
+            .retain(|_, c| c.last_seen.elapsed() < c.timeout());
     }
 
     pub fn contacts(&self) -> impl Iterator<Item = &Contact> {
@@ -233,6 +259,50 @@ pub fn sweep_deg_at(secs: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapshot_positions_never_replace_newer_live_ones() {
+        let mut state = RadarState::new(GeoPoint::new(48.275, -122.805));
+        // Live report: here, moving.
+        state.apply_update(ContactUpdate { mmsi: 7, lat: Some(48.30), lon: Some(-122.80), sog_knots: Some(9.0), ..Default::default() });
+        // Snapshot from 5 minutes ago: older position, but it knows the name.
+        state.apply_update(ContactUpdate {
+            mmsi: 7, lat: Some(48.20), lon: Some(-122.90), sog_knots: Some(1.0),
+            name: Some("SNAPSHOT NAME".into()), callsign: Some("WDX1234".into()),
+            heard_secs_ago: Some(300), ..Default::default()
+        });
+        let c = state.contact(7).unwrap();
+        assert_eq!(c.position.unwrap().lat, 48.30, "live position kept");
+        assert_eq!(c.sog_knots, 9.0, "live speed kept");
+        assert_eq!(c.name.as_deref(), Some("SNAPSHOT NAME"), "static data filled in");
+        assert_eq!(c.callsign.as_deref(), Some("WDX1234"));
+        assert!(c.last_seen.elapsed() < Duration::from_secs(5), "not aged by the snapshot");
+    }
+
+    #[test]
+    fn snapshot_contacts_carry_their_real_age() {
+        let mut state = RadarState::new(GeoPoint::new(48.275, -122.805));
+        state.apply_update(ContactUpdate {
+            mmsi: 8, lat: Some(48.30), lon: Some(-122.80), sog_knots: Some(8.0),
+            heard_secs_ago: Some(240), ..Default::default()
+        });
+        let c = state.contact(8).unwrap();
+        assert!(c.last_seen.elapsed() >= Duration::from_secs(239));
+        assert!(c.position_at.elapsed() >= Duration::from_secs(239), "dead-reckons from the report time");
+        assert!(state.seconds_since_update().is_none(), "a snapshot is not live feed activity");
+    }
+
+    #[test]
+    fn stationary_vessels_outlast_moving_ones() {
+        let mut state = RadarState::new(GeoPoint::new(48.275, -122.805));
+        let ago = |s: u32| Some(s);
+        state.apply_update(ContactUpdate { mmsi: 1, lat: Some(48.30), lon: Some(-122.80), sog_knots: Some(0.1), heard_secs_ago: ago(20 * 60), ..Default::default() });
+        state.apply_update(ContactUpdate { mmsi: 2, lat: Some(48.31), lon: Some(-122.80), sog_knots: Some(12.0), heard_secs_ago: ago(20 * 60), ..Default::default() });
+        state.apply_update(ContactUpdate { mmsi: 3, lat: Some(48.32), lon: Some(-122.80), sog_knots: Some(0.0), heard_secs_ago: ago(40 * 60), ..Default::default() });
+        state.prune_stale();
+        let left: Vec<u32> = { let mut v: Vec<u32> = state.contacts().map(|c| c.mmsi).collect(); v.sort(); v };
+        assert_eq!(left, vec![1], "moored 20 min ago stays; moving 20 min ago and moored 40 min ago go");
+    }
+
     #[test]
     fn sweep_angle_wraps_and_steps_per_profile() {
         use crate::theme::{SWEEP_PERIOD_SECS, SWEEP_STEPS};

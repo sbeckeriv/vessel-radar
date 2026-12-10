@@ -123,6 +123,11 @@ mod profile {
     /// Past positions kept per vessel for its trail; 0 = no trails (the
     /// 240px panel has no room, and the ESP32 no memory to spare).
     pub const TRAIL_POINTS: usize = 0;
+    /// Lines of text `render::draw_corner_lines` may draw (none: no room).
+    pub const CORNER_LINES: usize = 0;
+    /// A vessel's detail page: body font and line pitch.
+    pub const DETAIL_FONT: &MonoFont<'static> = FONT_SMALL;
+    pub const DETAIL_LINE_STEP: i32 = 14;
     pub const COLOR_TRAIL: Rgb565 = COLOR_TRACK_VECTOR;
     pub const TRAIL_DOT_SPACING: i32 = 6;
     pub const TRAIL_DOT_RADIUS: u32 = 1;
@@ -213,6 +218,11 @@ mod profile {
     /// Dotted trail through each vessel's last reported positions (see
     /// `contact::Contact::trail`): where it came from, at a glance.
     pub const TRAIL_POINTS: usize = 12;
+    /// Bottom-left corner text (tides, sunset), outside the circle.
+    pub const CORNER_LINES: usize = 4;
+    /// The detail page (tap a vessel) has the whole screen: large type.
+    pub const DETAIL_FONT: &MonoFont<'static> = FONT_LARGE;
+    pub const DETAIL_LINE_STEP: i32 = 48;
     pub const COLOR_TRAIL: Rgb565 = Rgb565::new(12, 24, 12);
     pub const TRAIL_DOT_SPACING: i32 = 14;
     pub const TRAIL_DOT_RADIUS: u32 = 2;

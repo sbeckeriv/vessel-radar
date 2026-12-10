@@ -9,12 +9,14 @@
 //!   the feed (aisstream.io's format), for the round ESP32 display and
 //!   anything else.
 
+pub mod almanac;
 pub mod frames;
 pub mod http;
 pub mod hub;
 pub mod relay;
 pub mod schedule;
 pub mod settings;
+pub mod snapshot;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -90,12 +92,24 @@ pub fn start(config: AppConfig, options: settings::Options) -> Result<Running, S
         thread::sleep(INGEST_TICK);
     });
 
+    if let Some(url) = &options.snapshot_url {
+        let r = config.feed_radius_km();
+        let bbox = snapshot::bbox(config.home_lat, config.home_lon, r);
+        snapshot::spawn(hub.clone(), snapshot::url(url, bbox));
+    }
+    if let Some((station, label)) = &options.tides {
+        hub.lock().unwrap().almanac.label = label.clone();
+        almanac::spawn(hub.clone(), station.clone());
+    }
+
     let app = Arc::new(App {
         hub: hub.clone(),
         cache: Mutex::default(),
         epoch: Instant::now(),
         clock: local_clock,
         schedule: options.schedule.clone(),
+        view: Mutex::default(),
+        now: || chrono::Local::now().fixed_offset(),
     });
     let http_addr = http::spawn(options.http_addr, app, 4)?;
     let relay_addr = relay::spawn(options.relay_addr, hub.clone())
